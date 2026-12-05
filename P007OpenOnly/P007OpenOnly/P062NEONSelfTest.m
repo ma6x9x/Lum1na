@@ -51,7 +51,7 @@
 #import <string.h>
 #import <unistd.h>
 
-#define P062_BUILD @"p062-neon-selftest-v6-countsweep"
+#define P062_BUILD @"p062-neon-selftest-v7-classify-gp-external"
 /* v6 (2026-11-22, the 14:21 24B156 receipt): PHASE A6 — THE COUNT/SIZE-
    CONFUSION SWEEP. The 17 receipt proved the thread-state RPC family is
    ALIVE off-23F77 (suspend/get/task_threads all kr=0), which reopens the
@@ -824,6 +824,152 @@ typedef struct {
 } p062_can_t;
 static p062_can_t g_can[P062_CANARY_N];
 
+/* ── v7 (2026-11-28) THE HIT CLASSIFIER ──────────────────────────────
+   The v6 receipts taught the taxonomy: the (1,1)-pair constant (0x1)
+   floods; zeros; cross-wid shifts; and THE METRIC CLASS — {foreign
+   low u32, 0x00000001} — kernel-derived values our process never wrote.
+   v7 classifies EVERY diffed qword (no break), counts per class, and
+   catalogs every DISTINCT metric-class value with its iteration + qword
+   to a sidecar file (p062_metric_hits.txt). */
+#define P062_METRIC_CAP 64
+typedef struct {
+    volatile uint64_t fmt1;      /* now == 1 (the (1,1) low half) */
+    volatile uint64_t fmt0;      /* now == 0 (the zeroed buffer) */
+    volatile uint64_t cross;    /* magic-shaped but a DIFFERENT wid/q */
+    volatile uint64_t metric;   /* {foreign low u32, 0x1} or any foreign */
+    uint64_t metricVal[P062_METRIC_CAP];
+    volatile int metricN;
+    volatile uint64_t metricIter[P062_METRIC_CAP];
+} p062_class_t;
+static p062_class_t g_p062cls;
+
+static pthread_mutex_t g_p062_clsmtx = PTHREAD_MUTEX_INITIALIZER;
+static int g_p062_metric_fd = -1;
+
+static void p062_classify(int wid, int q, uint64_t was, uint64_t now,
+                          uint64_t iter)
+{
+    p062_class_t *k = &g_p062cls;
+    if (now == 1) { k->fmt1++; return; }
+    if (now == 0) { k->fmt0++; return; }
+    if ((now & 0xffff000000000000ULL) == 0x4e45000000000000ULL) {
+        k->cross++;
+        return;
+    }
+    /* THE METRIC CLASS: the receipt row */
+    pthread_mutex_lock(&g_p062_clsmtx);
+    k->metric++;
+    int dup = 0;
+    for (int i = 0; i < k->metricN && i < P062_METRIC_CAP; i++)
+        if (k->metricVal[i] == now) { dup = 1; break; }
+    if (!dup && k->metricN < P062_METRIC_CAP) {
+        k->metricVal[k->metricN] = now;
+        k->metricIter[k->metricN] = iter;
+        k->metricN++;
+        p062_log(@"[B] *** METRIC HIT wid=%d q=%d iter=%llu "
+                 @"was=0x%016llx now=0x%016llx *** (foreign, kernel-derived)",
+                 wid, q, (unsigned long long)iter,
+                 (unsigned long long)was, (unsigned long long)now);
+        if (g_p062_metric_fd >= 0) {
+            char ln[160];
+            snprintf(ln, sizeof ln,
+                     "%s wid=%d q=%d iter=%llu was=0x%016llx now=0x%016llx\n",
+                     [[NSString stringWithFormat:@"%@", LabLocalMilitaryNow() ?: @"?"]
+                         UTF8String],
+                     wid, q, (unsigned long long)iter,
+                     (unsigned long long)was, (unsigned long long)now);
+            write(g_p062_metric_fd, ln, strlen(ln));
+        }
+    }
+    pthread_mutex_unlock(&g_p062_clsmtx);
+}
+
+/* ── v7 THE GP CANARY (the P044-crash unification test) ────────────────
+   The saved thread context holds BOTH the NEON half and the GP half.
+   The v75.1-era CF zombie pair (CFEqual/CFRelease crashes in P044's
+   alias scan, deterministic both SKUs) could be the GP symptom of the
+   same kernel write that the NEON canary detects. v7 pins x19..x28 with
+   magic (callee-saved: the kernel saves them in the trap frame on every
+   preemption), spins, samples back — the same instrument for the GP
+   half. A GP HIT = a foreign write in the GP half of saved state. */
+#define P062_GP_N 4
+typedef struct {
+    uint64_t expect[10];
+    uint64_t sample[10];
+    volatile uint64_t iters, diffs;
+    volatile int ready, quit;
+    pthread_t th;
+} p062_gp_t;
+static p062_gp_t g_gp[P062_GP_N];
+
+static void *p062_gp_fn(void *arg)
+{
+    p062_gp_t *g = (p062_gp_t *)arg;
+    int wid = (int)(g - g_gp);
+    uint64_t base = 0x4750000000000000ULL | ((uint64_t)wid << 32);
+    for (int i = 0; i < 10; i++)
+        g->expect[i] = base + (uint64_t)i;     /* matches add xN, base, #i */
+    g->ready = 1;
+    while (!g->quit) {
+        /* ONE asm block: pin x19..x28, spin on x30 (pure asm — the C
+           compiler never touches the pinned regs), sample back. */
+        __asm__ volatile(
+            "mov x19, %0\n"
+            "add x20, %0, #1\n"
+            "add x21, %0, #2\n"
+            "add x22, %0, #3\n"
+            "add x23, %0, #4\n"
+            "add x24, %0, #5\n"
+            "add x25, %0, #6\n"
+            "add x26, %0, #7\n"
+            "add x27, %0, #8\n"
+            "add x28, %0, #9\n"
+            "mov x30, #200000\n"
+            "1: subs x30, x30, #1\n"
+            "bne 1b\n"
+            "str x19, [%1, #0]\n"
+            "str x20, [%1, #8]\n"
+            "str x21, [%1, #16]\n"
+            "str x22, [%1, #24]\n"
+            "str x23, [%1, #32]\n"
+            "str x24, [%1, #40]\n"
+            "str x25, [%1, #48]\n"
+            "str x26, [%1, #56]\n"
+            "str x27, [%1, #64]\n"
+            "str x28, [%1, #72]\n"
+            :
+            : "r"(base), "r"(g->sample)
+            : "x19","x20","x21","x22","x23","x24","x25","x26","x27","x28",
+              "x30", "memory");
+        g->iters++;
+        for (int i = 0; i < 10; i++) {
+            if (g->sample[i] != g->expect[i]) {
+                g->diffs++;
+                pthread_mutex_lock(&g_p062_clsmtx);
+                p062_log(@"[B] *** GP CANARY HIT gwid=%d reg=x%d "
+                         @"was=0x%016llx now=0x%016llx — THE GP HALF OF "
+                         @"SAVED STATE CORRUPTED (the P044 CF-crash "
+                         @"unification test) ***",
+                         wid, 19 + i,
+                         (unsigned long long)g->expect[i],
+                         (unsigned long long)g->sample[i]);
+                if (g_p062_metric_fd >= 0) {
+                    char ln[160];
+                    snprintf(ln, sizeof ln,
+                             "GP gwid=%d reg=x%d was=0x%016llx now=0x%016llx\n",
+                             wid, 19 + i,
+                             (unsigned long long)g->expect[i],
+                             (unsigned long long)g->sample[i]);
+                    write(g_p062_metric_fd, ln, strlen(ln));
+                }
+                pthread_mutex_unlock(&g_p062_clsmtx);
+                break;
+            }
+        }
+    }
+    return NULL;
+}
+
 static void *p062_canary_fn(void *arg)
 {
     p062_can_t *c = (p062_can_t *)arg;
@@ -872,21 +1018,48 @@ static void *p062_canary_fn(void *arg)
             : "r"(c->sample)
             : "memory");
         c->iters++;
+        /* v7: classify EVERY diffed qword (no break — the metric class
+           hides in the later qwords under the 0x1 flood) */
         for (int q = 0; q < 64; q++) {
             if (c->sample[q] != c->magic[q]) {
                 c->diffs++;
-                /* the receipt row — print from the worker (bounded) */
-                if (c->diffs <= 8)
-                    p062_log(@"[B] CANARY HIT wid=%d qword=%d "
-                             @"was=0x%016llx now=0x%016llx",
-                             wid, q,
-                             (unsigned long long)c->magic[q],
-                             (unsigned long long)c->sample[q]);
-                break;
+                p062_classify(wid, q, c->magic[q], c->sample[q],
+                              c->iters);
             }
         }
     }
     return NULL;
+}
+
+/* ── v7 THE EXTERNAL SCAN (the double instrument) ────────────────────
+   The self-sample only sees what survived to the registers; a foreign
+   write the next ld1 overwrites first is lost. The external scan reads
+   the SAVED buffer itself: suspend + get_state(NEON) (the A-matrix-proven
+   kr=0 path) + scan the 528 B for foreign content + resume. */
+static uint64_t g_p062_extScans, g_p062_extHits, g_p062_extKr;
+
+static void p062_external_scan(void)
+{
+    for (int i = 0; i < P062_CANARY_N; i++) {
+        if (!g_can[i].th) continue;
+        thread_act_t ta = pthread_mach_thread_np(g_can[i].th);
+        if (thread_suspend(ta) != KERN_SUCCESS) { g_p062_extKr++; continue; }
+        arm_neon_state64_t st;
+        mach_msg_type_number_t cnt = ARM_NEON_STATE64_COUNT;
+        kern_return_t kr = thread_get_state(ta, ARM_NEON_STATE64,
+                                            (thread_state_t)&st, &cnt);
+        thread_resume(ta);
+        g_p062_extScans++;
+        if (kr != KERN_SUCCESS) { g_p062_extKr++; continue; }
+        const uint64_t *v = (const uint64_t *)st.__v;
+        for (int q = 0; q < 64; q++) {
+            uint64_t want = 0x4e45000000000000ULL | ((uint64_t)i << 32) | (uint64_t)q;
+            if (v[q] != want) {
+                g_p062_extHits++;
+                p062_classify(i, q, want, v[q], 0);
+            }
+        }
+    }
 }
 
 static void p062_phaseB(void)
@@ -894,33 +1067,102 @@ static void p062_phaseB(void)
     p062_log(@"");
     p062_log(@"=== PHASE B: the self-sampling canary (no kernel RPC) ===");
     memset(g_can, 0, sizeof(g_can));
-    int started = 0;
+    memset(g_gp, 0, sizeof(g_gp));
+    memset(&g_p062cls, 0, sizeof(g_p062cls));
+    g_p062_extScans = g_p062_extHits = g_p062_extKr = 0;
+    /* the metric sidecar (the receipt artifact) */
+    {
+        NSString *docs = NSSearchPathForDirectoriesInDomains(
+            NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        g_p062_metric_fd = open([[docs stringByAppendingPathComponent:
+                                  @"p062_metric_hits.txt"] UTF8String],
+                                O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    }
+    int started = 0, gpStarted = 0;
     for (int i = 0; i < P062_CANARY_N; i++) {
         g_can[i].quit = 0;
         if (pthread_create(&g_can[i].th, NULL, p062_canary_fn, &g_can[i]) == 0)
             started++;
     }
+    for (int i = 0; i < P062_GP_N; i++) {
+        g_gp[i].quit = 0;
+        if (pthread_create(&g_gp[i].th, NULL, p062_gp_fn, &g_gp[i]) == 0)
+            gpStarted++;
+    }
     for (int i = 0; i < 200; i++) {
         int rdy = 0;
         for (int j = 0; j < P062_CANARY_N; j++) if (g_can[j].ready) rdy++;
-        if (rdy == started) break;
+        for (int j = 0; j < P062_GP_N; j++) if (g_gp[j].ready) rdy++;
+        if (rdy == started + gpStarted) break;
         usleep(1000);
     }
-    p062_log(@"[B] %d/%d canaries live — 5 s window", started, P062_CANARY_N);
-    usleep(5000000);
-    uint64_t it = 0, df = 0;
+    p062_log(@"[B] %d/%d NEON canaries + %d/%d GP canaries live — 10 s "
+             @"window, per-second rates + the external scan",
+             started, P062_CANARY_N, gpStarted, P062_GP_N);
+    uint64_t lastDiffs = 0, lastMetric = 0;
+    for (int sec = 1; sec <= 10; sec++) {
+        usleep(1000000);
+        uint64_t d = 0, itn = 0;
+        for (int i = 0; i < P062_CANARY_N; i++) { d += g_can[i].diffs; itn += g_can[i].iters; }
+        uint64_t gpd = 0;
+        for (int i = 0; i < P062_GP_N; i++) gpd += g_gp[i].diffs;
+        p062_log(@"[B] t+%2ds: neon diffs=%llu (+%llu/s) metric=%llu "
+                 @"fmt1=%llu fmt0=%llu cross=%llu | gp diffs=%llu",
+                 sec, (unsigned long long)d, (unsigned long long)(d - lastDiffs),
+                 (unsigned long long)g_p062cls.metric,
+                 (unsigned long long)g_p062cls.fmt1,
+                 (unsigned long long)g_p062cls.fmt0,
+                 (unsigned long long)g_p062cls.cross,
+                 (unsigned long long)gpd);
+        lastDiffs = d;
+        (void)itn; (void)lastMetric;
+        p062_external_scan();
+    }
+    uint64_t it = 0, df = 0, gpd = 0;
     for (int i = 0; i < P062_CANARY_N; i++) {
         g_can[i].quit = 1;
         it += g_can[i].iters; df += g_can[i].diffs;
     }
+    for (int i = 0; i < P062_GP_N; i++) {
+        g_gp[i].quit = 1;
+        gpd += g_gp[i].diffs;
+    }
     for (int i = 0; i < P062_CANARY_N; i++)
         if (g_can[i].th) pthread_join(g_can[i].th, NULL);
+    for (int i = 0; i < P062_GP_N; i++)
+        if (g_gp[i].th) pthread_join(g_gp[i].th, NULL);
     p062_log(@"[B] iters=%llu diffs=%llu — the channel receipt: %@",
              (unsigned long long)it, (unsigned long long)df,
              it > 0 ? @"LIVE (the self-sample diff machinery works; diffs=0 "
                       @"on a clean system = the canary is ready to embed in "
                       @"P044's fire window)" :
                      @"DEAD (no iterations — check the asm constraints)");
+    p062_log(@"[B] CLASS TAXONOMY: fmt1=%llu (the (1,1) constant) fmt0=%llu "
+             @"(zeroed) cross=%llu (other-wid magic) METRIC=%llu ***",
+             (unsigned long long)g_p062cls.fmt1,
+             (unsigned long long)g_p062cls.fmt0,
+             (unsigned long long)g_p062cls.cross,
+             (unsigned long long)g_p062cls.metric);
+    p062_log(@"[B] DISTINCT METRIC VALUES: %d (the kernel-derived catalog — "
+             @"sidecar Documents/p062_metric_hits.txt)",
+             g_p062cls.metricN);
+    for (int i = 0; i < g_p062cls.metricN && i < P062_METRIC_CAP; i++)
+        p062_log(@"[B]   metric[%d] = 0x%016llx (iter %llu)",
+                 i, (unsigned long long)g_p062cls.metricVal[i],
+                 (unsigned long long)g_p062cls.metricIter[i]);
+    p062_log(@"[B] GP CANARY: diffs=%llu — %@",
+             (unsigned long long)gpd,
+             gpd ? @"*** THE GP HALF OF SAVED STATE WAS CORRUPTED — the "
+                   @"P044 CF-crash unification hypothesis has its receipt ***"
+                 : @"clean (the GP half of saved state held; the CF-crash "
+                    @"pair was NOT the same write)");
+    p062_log(@"[B] EXTERNAL SCAN: scans=%llu hits=%llu kr-fail=%llu — %@",
+             (unsigned long long)g_p062_extScans,
+             (unsigned long long)g_p062_extHits,
+             (unsigned long long)g_p062_extKr,
+             g_p062_extHits ? @"foreign content in the SAVED buffer itself"
+                           : @"the saved buffers read clean");
+    if (g_p062_metric_fd >= 0) { fcntl(g_p062_metric_fd, F_FULLFSYNC); close(g_p062_metric_fd); g_p062_metric_fd = -1; }
     p062_log(@"[B] NOTE: a CANARY HIT row = a restored NEON state that "
              @"differs from the canonical — on a clean system that is a "
              @"kernel save/restore anomaly; inside P044's fire window it is "
