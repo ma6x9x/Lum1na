@@ -901,6 +901,7 @@ typedef struct {
     pthread_t th;
 } p062_gp_t;
 static p062_gp_t g_gp[P062_GP_N];
+static int g_p062_gpRows[P062_GP_N][10];
 
 static void *p062_gp_fn(void *arg)
 {
@@ -945,11 +946,18 @@ static void *p062_gp_fn(void *arg)
         for (int i = 0; i < 10; i++) {
             if (g->sample[i] != g->expect[i]) {
                 g->diffs++;
+                /* 2026-12-04: the 12-04 run printed 135,792 IDENTICAL rows for
+                   one register. A constant expect/sample mismatch repeated every
+                   iteration is a v7 canary defect, not a transient corruption.
+                   Count every diff, print the first two per register, and never
+                   call this a receipt until the canary itself is repaired. */
+                if (g_p062_gpRows[wid][i] >= 2) continue;
+                g_p062_gpRows[wid][i]++;
                 pthread_mutex_lock(&g_p062_clsmtx);
-                p062_log(@"[B] *** GP CANARY HIT gwid=%d reg=x%d "
-                         @"was=0x%016llx now=0x%016llx — THE GP HALF OF "
-                         @"SAVED STATE CORRUPTED (the P044 CF-crash "
-                         @"unification test) ***",
+                p062_log(@"[B] *** GP CANARY DIFF gwid=%d reg=x%d "
+                         @"was=0x%016llx now=0x%016llx — v7 row, INSTRUMENT "
+                         @"UNVALIDATED (the 12-04 P044 slot audit locates the "
+                         @"+1 in g_surfs[], not in saved thread state) ***",
                          wid, 19 + i,
                          (unsigned long long)g->expect[i],
                          (unsigned long long)g->sample[i]);
@@ -1068,6 +1076,7 @@ static void p062_phaseB(void)
     p062_log(@"=== PHASE B: the self-sampling canary (no kernel RPC) ===");
     memset(g_can, 0, sizeof(g_can));
     memset(g_gp, 0, sizeof(g_gp));
+    memset(g_p062_gpRows, 0, sizeof(g_p062_gpRows));
     memset(&g_p062cls, 0, sizeof(g_p062cls));
     g_p062_extScans = g_p062_extHits = g_p062_extKr = 0;
     /* the metric sidecar (the receipt artifact) */
@@ -1152,8 +1161,9 @@ static void p062_phaseB(void)
                  (unsigned long long)g_p062cls.metricIter[i]);
     p062_log(@"[B] GP CANARY: diffs=%llu — %@",
              (unsigned long long)gpd,
-             gpd ? @"*** THE GP HALF OF SAVED STATE WAS CORRUPTED — the "
-                   @"P044 CF-crash unification hypothesis has its receipt ***"
+             gpd ? @"INSTRUMENT UNVALIDATED (v7): the 12-04 run repeated one "
+                   @"constant mismatch 135,792 times on one register — a canary "
+                   @"defect. NOT a receipt, NOT kernel-corruption evidence"
                  : @"clean (the GP half of saved state held; the CF-crash "
                     @"pair was NOT the same write)");
     p062_log(@"[B] EXTERNAL SCAN: scans=%llu hits=%llu kr-fail=%llu — %@",
