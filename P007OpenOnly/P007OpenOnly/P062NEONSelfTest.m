@@ -924,7 +924,7 @@ static void *p062_gp_fn(void *arg)
             "add x26, %0, #7\n"
             "add x27, %0, #8\n"
             "add x28, %0, #9\n"
-            "mov x30, #200000\n"
+            "mov x30, #0x30000\n"
             "1: subs x30, x30, #1\n"
             "bne 1b\n"
             "str x19, [%1, #0]\n"
