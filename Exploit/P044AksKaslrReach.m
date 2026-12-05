@@ -563,8 +563,9 @@ static void p044_release_guard(int line, CFTypeRef p)
 }
 
 #define P044_RELEASE(p) do { CFTypeRef _p044r = (CFTypeRef)(p); \
-    if (_p044r && (((uintptr_t)_p044r & 15) || \
-                   !malloc_size((void *)((uintptr_t)_p044r & ~(uintptr_t)15)))) \
+    if (_p044r && !((uintptr_t)_p044r >> 63) &&   /* tagged = valid object */ \
+                   (((uintptr_t)_p044r & 15) || \
+                    !malloc_size((void *)((uintptr_t)_p044r & ~(uintptr_t)15)))) \
         p044_release_guard(__LINE__, _p044r); \
     else CFRelease(_p044r); } while (0)
 
@@ -576,7 +577,7 @@ static void p044_slot_audit(NSMutableString *out, const char *tag)
         if (!p) continue;
         live++;
         uintptr_t u = (uintptr_t)p;
-        if ((u & 15) || !malloc_size((void *)u)) {
+        if (!(u >> 63) && ((u & 15) || !malloc_size((void *)u))) {
             [out appendFormat:@"  [slot-audit:%s] BAD slot=%u sid=%u ptr=0x%016llx "
                              @"(align+0x%llx) prev=0x%016llx next=0x%016llx\n",
                 tag, i, g_surfSids[i], (unsigned long long)u,
@@ -3559,6 +3560,7 @@ static int p044_neon_rpc_alive(void)
     p044_write_log(out);
 
     [out appendString:@"\n=== PHASE 4e: NEON control scan (pre-fire, expect all-match) ===\n"];
+    p044_slot_audit(out, "pre-fire");
     [self neon_scan:out tag:@"control-pre-fire"];
     p044_write_log(out);
 
@@ -3708,6 +3710,7 @@ static int p044_neon_rpc_alive(void)
     }
     }
     [out appendFormat:@"  fire=%@ rc=%d pred=%s\n", fireMode, fireRc, predOK ? "OK" : "FAILED"];
+    p044_slot_audit(out, "post-fire");
     p044_write_log(out);
 
     long bW = dispatch_semaphore_wait(bDone, dispatch_time(DISPATCH_TIME_NOW, 15 * NSEC_PER_SEC));
