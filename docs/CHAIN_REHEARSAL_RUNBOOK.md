@@ -9,9 +9,9 @@ infrastructure beta; the gate law stays absolute for the claim.
 | chain leg | state | the receipt |
 |---|---|---|
 | anchor/window | **PROVEN** | aio E1 live (0xffffffdfe693c880); T8 WINDOW=HIT (EAGAIN, the entry freed under the racer) |
-| write (chosen content) | **PROVEN** | note 164: 512/512 bytes, structure-matched, into a foreign surface |
+| write (chosen content) | **PROVEN, SAME PROCESS** | note 164: 512/512 bytes, structure-matched, into a 16 KB surface our own task resolves (2026-11-28 revision: P188 + note 126 — `IOSurfaceLookup` is task-scoped, so the "foreign surface" wording is withdrawn; not cross-process, not a bounty bug) |
 | write (the record walk) | **PROVEN** | 4 panics, same unslid pc in CheckandPrewire; the field map decoded (2026-11-28) |
-| aimed write (output-sid) | **HALF** | foreign surfaces proven; KERNEL-surface resolution = the P185 sid-registry census (one device evening) |
+| aimed write (output-sid) | **HALF** | P185 census ran on the iPad (3 sweeps, 23H30): 4 surfaces resolve, all ~22 MB and app-owned, 0 kernel-band qwords — the aimable set is ours only. No device has shown a kernel-owned target |
 | KASLR | **ONE TAP OWED** | P182 v4-hot on the 12 (pre-fix AKS): the safe dial proved the feeder on the 17; the armed ladder is the 12's shot |
 | READ | **THE MISSING LINK** | no addressable read yet; the aimed-write→read composition is the one open engineering step |
 | sandbox escape | **PARTIAL** | p116 (out-of-container read) exists; the COPY_RESULT policy wall (FUN_a5bb840) decode owed |
@@ -30,6 +30,10 @@ TAP 1   P182 (hot) — the AKS ladder on the PRE-FIX build: any
 TAP 2   P044 fire (the 192-in shape) — the write leg: the oracle now
          survives the crash fixes; the post-fire foreign-diff rows +
          p044_census_*.bin sidecars = the write receipts intact
+         (2026-12-04: the tap carries the release guard — pull the
+         [slot-audit:*] rows and Documents/p044_release_guard.txt; a BAD
+         slot only at pre-release means the fire window changed one of
+         our own pointers)
 TAP 3   the P185 sid-registry census (the P044 machinery, widened sweep):
          which system bands resolve by id for OUR request — the aimed-
          write escalation's measurement
