@@ -188,6 +188,7 @@
 #import "P189PrewireCapacityFire.h"
 #import "P190SandboxChollima.h"
 #import "P191IogpuStaleMapping.h"
+#import "P192ReclaimConfusion.h"
 #import "KRWChainT8Controller.h"
 #import "P162IOHIDReach.h"
 #import "SandboxRead.h"

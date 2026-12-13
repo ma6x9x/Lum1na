@@ -162,6 +162,7 @@ enum LuminaTAP {
         case "p189":        result = P189PrewireCapacityFire.tap()
         case "p190":        result = P190SandboxChollima.tap() + "\n" + P190Deputy.log()
         case "p191":        result = P191IogpuStaleMapping.tap()
+        case "p192":        result = P192ReclaimConfusion.tap()
         case "p187":        result = P187TargetHolder.tap()
         case "p186":        result = P186AutoAimFire.tap()
         case "p185":        result = P185SidRegistryCensus.tap()
