@@ -54,6 +54,32 @@ NS_ASSUME_NONNULL_BEGIN
           evidence:(nullable NSString *)evidence;
 + (NSDictionary *)pathResults;
 
+/// ---- v2 autopilot layer (2026-12-13) ------------------------------------------
+/// Device-observed facts only, like the rest of this class. Nothing here writes
+/// LabOff(): a filed address is a CANDIDATE until Ghidra confirms it on this SKU.
+
+/// Scan a finished tap's log for kernel-pointer-shaped values and file them per
+/// SKU under "receipts". Bands: "text" = inside the kernel image window for this
+/// chip's layout (a KASLR-relevant candidate), "heap" = the kernel heap window.
+/// Lines that print the app's own offset table are skipped. Returns a summary
+/// line, or nil when nothing was found.
++ (nullable NSString *)harvestReceipts:(NSString *)log probe:(NSString *)probeId;
+
+/// Lane registry (Documents/lab_lanes.json). A lane is a catalog id or a prefix
+/// of one. sku == nil applies to every SKU. status: "closed" or "open".
++ (void)setLane:(NSString *)lane
+          status:(NSString *)status
+             sku:(nullable NSString *)sku
+          reason:(NSString *)reason;
++ (BOOL)laneClosed:(NSString *)probeId;
+
+/// Rank catalog ids for THIS SKU: lanes closed on this SKU are removed, then
+/// UCB1 over the bandit ledger (door 1.0, fires/occupancy 0.5, the rest 0.25,
+/// crash 0.0; never-run ids first). Returns "id" strings, best first.
++ (NSArray<NSString *> *)autopilot:(NSArray<NSString *> *)ids limit:(NSUInteger)limit;
+/// One display line: the next tap, the three after it, and the closed lanes.
++ (NSString *)autopilotLine:(NSArray<NSString *> *)ids;
+
 @end
 
 NS_ASSUME_NONNULL_END

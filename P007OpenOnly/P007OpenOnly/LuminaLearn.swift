@@ -148,7 +148,9 @@ enum LuminaLearn {
             LabLearn.recordOccupancy(v.occupancy, conversion: v.conversion, magic: false,
                                      heap: 0, model: nil, reqIn: 0, source: "learn.\(id)")
         }
-        return log + footer(id: id, verdict: v, attr: "")
+        // v2: file every kernel-pointer-shaped value in this log under the SKU
+        let filed = LabLearn.harvestReceipts(log, probe: id) ?? ""
+        return log + footer(id: id, verdict: v, attr: filed)
     }
 
     static func finishLab(id: String, headline: String, detail: String, failed: Bool, died: Bool) -> String {
@@ -355,6 +357,8 @@ enum LuminaLearn {
             appleSubmit,
             "ledger: \(banditURL.path)",
             "promote: \(promoteURL.path)",
+            LabLearn.autopilotLine((LuminaCatalog.luminaKRW + LuminaCatalog.luminaLive
+                                    + LuminaCatalog.luminaParked).map { $0.id }),
             ""
         ]
         var planBuf = [CChar](repeating: 0, count: 4096)
