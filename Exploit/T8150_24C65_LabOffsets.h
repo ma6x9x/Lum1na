@@ -9,7 +9,11 @@
 //  ANE layout on this build (read in ANE_ProgramCheckAndPrewireBuffers):
 //    records are 24 bytes at request+0xa0; the request object is 0x18a8 bytes
 //    -> 256 records. 255 inputs + 1 output is exactly full (24B156: 255 at
-//    16 bytes). No bound on the record index in the prewire.
+//    16 bytes). The prewire itself does not bound the record index, but its
+//    caller does: the send-request handler 0xfffffe0008c652d0 rejects the
+//    request with 0xe00002c2 ("Invalid number of i/o buffers") when
+//    in + out > 255 or either count is 0, before the prewire runs. The
+//    overflow is therefore unreachable through that entry on this build.
 //
 #ifndef T8150_24C65_LabOffsets_h
 #define T8150_24C65_LabOffsets_h
