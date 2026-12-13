@@ -249,14 +249,12 @@ enum LuminaLearn {
         } else if lower.contains("unknown") {
             outcome = "lost"
             note = "unknown id or empty body"
-        } else if lower.contains("partial") || lower.contains("window") {
+        } else if nonzeroHitCounters(log) {
             stage = maxStage(stage, .race)
             outcome = "fires"
-            note = "window/PARTIAL. Primitive alive. Not hop-1 remaining-fire."
-        } else if lower.contains("wrong") || lower.contains("foreign") {
-            stage = maxStage(stage, .race)
-            outcome = "fires"
-            note = "WRONG/FOREIGN = primitive alive. PARTIAL is window rate."
+            note = "nonzero hit counters (WRONG/FOREIGN/PARTIAL or a foreign-bytes row). " +
+                   "PARTIAL is window rate. Boilerplate words no longer count (the 12-13 fix: " +
+                   "clean p147/p171 runs were being scored 'fires' on the words 'window'/'foreign')."
         }
 
         if hasKread { stage = .krw }
@@ -264,6 +262,19 @@ enum LuminaLearn {
                                   knob: knob, sibling: sibling(id),
                                   hasKread: hasKread, conversion: conversion,
                                   occupancy: occupancy)
+    }
+
+    /// Verdict-shaped hit counters only. The bare words 'window', 'partial',
+    /// 'wrong', 'foreign' appear in probe boilerplate (a "netstat window", a
+    /// "foreign-value row" in a CLEAN verdict) and used to score clean runs as
+    /// hits. A real hit is a counter that is NOT zero: WRONG=163 / FOREIGN=2 /
+    /// PARTIAL=5 / "PARTIAL OK off=" / "foreign bytes in 3/64 pages".
+    private static func nonzeroHitCounters(_ log: String) -> Bool {
+        guard let re = try? NSRegularExpression(pattern:
+            "(?:WRONG|FOREIGN|PARTIAL)=(?:0x)?[1-9a-fA-F]|PARTIAL OK|foreign bytes in [1-9]")
+        else { return false }
+        return re.firstMatch(in: log, options: [],
+                             range: NSRange(location: 0, length: log.utf16.count)) != nil
     }
 
     /// Live conversion tokens only. P073/P044 print
