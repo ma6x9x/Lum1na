@@ -46,7 +46,7 @@
 #import <unistd.h>
 #import <CoreFoundation/CoreFoundation.h>
 
-#define P191_BUILD @"p191-iogpu-stalemap-v3-deviceconn"
+#define P191_BUILD @"p191-iogpu-stalemap-v4-canarypage"
 
 /* per-core oracle result (file scope: __block arrays of local types don't compile) */
 struct p191_core { volatile uint32_t v0, vN; int st; };
@@ -59,6 +59,7 @@ typedef uint32_t (*IOSurfGetID_t)(IOSurfaceRef);
 typedef void *(*IOSurfBase_t)(IOSurfaceRef, uint32_t, void **);
 typedef void *(*IOSurfLock_t)(IOSurfaceRef, uint32_t);
 typedef mach_port_t io_service_t;   /* IOKit headers are macOS-only (AGENTS.md law) */
+extern kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t *, mach_vm_size_t, int);
 
 /* thread affinity comes from the public mach/thread_policy.h — no local decls */
 
@@ -204,17 +205,16 @@ static void p191_guards(void) {
         if (lfd>=0){fcntl(lfd,F_FULLFSYNC);close(lfd);} return log;
     }
 
-    /* the canary source: our surface's CPU base (fill BEFORE any replace) */
+    /* the canary source: a PLAIN vm-allocated page (the p122 law — the
+       18:13 crash was IOSurfaceLock inside our wrong-signature wrapper;
+       the surface is only the sel8 size-class donor, never touched again) */
     void *base = NULL;
     {
-        IOSurfBase_t sBase = (IOSurfBase_t)dlsym(RTLD_DEFAULT, "IOSurfaceGetBaseAddressUseVM");
-        if (sBase) base = sBase(surf, 0, NULL);
-        if (!base) {
-            IOSurfLock_t sLock = (IOSurfLock_t)dlsym(RTLD_DEFAULT, "IOSurfaceLock");
-            if (sLock) base = sLock(surf, 1);
-        }
+        mach_vm_address_t page = 0;
+        kern_return_t kar = mach_vm_allocate(mach_task_self(), &page, 0x4000, VM_FLAGS_ANYWHERE);
+        if (kar == 0) base = (void *)page;
     }
-    L([NSString stringWithFormat:@"surface cpu base=%p (canary source)", base]);
+    L([NSString stringWithFormat:@"canary page=%p (plain vm_allocate, p122 law)", base]);
     if (base) {
         volatile uint32_t *w = (volatile uint32_t *)base;
         for (int i = 0; i < 0x4000/4; i++) w[i] = 0xC0DEC0DEu ^ (uint32_t)i;
