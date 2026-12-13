@@ -36,7 +36,7 @@
 #import <string.h>
 #import <unistd.h>
 
-#define P192_BUILD @"p192-reclaim-confusion-v2-objectpath"
+#define P192_BUILD @"p192-reclaim-confusion-v3-typegate"
 
 typedef mach_port_t io_service_t;
 extern kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t *, mach_vm_size_t, int);
@@ -175,7 +175,13 @@ static void p192_guards(void) {
     if (!glen) glen = 0x4000;
     L([NSString stringWithFormat:@"victim ref=%p type=0x%x rid=0x%x conn=0x%x glen=%llu",
        ref, ty, rid, rconn, (unsigned long long)glen]);
-    if (ty != 0x80) { L(@"STOP: expected type 0x80 (P009 law)"); if (lfd>=0){fcntl(lfd,F_FULLFSYNC);close(lfd);} return log; }
+    /* p122's 0x80 victim was an IOSurface-backed Metal buffer (the p147
+       law); a plain newBufferWithLength buffer may report a different type
+       or the symbol may miss on this build. WARN and CONTINUE — the
+       detach/replace errnos are the honest answer either way. */
+    if (ty != 0x80)
+        L([NSString stringWithFormat:@"[warn] type=0x%x (expected 0x80 — p147's IOSurface-backed law); "
+           @"proceeding so the errnos speak", ty]);
     void *cpu = [buf contents];
     if (!cpu) { L(@"STOP: contents NULL"); if (lfd>=0){fcntl(lfd,F_FULLFSYNC);close(lfd);} return log; }
     volatile uint32_t *w = (volatile uint32_t *)cpu;
