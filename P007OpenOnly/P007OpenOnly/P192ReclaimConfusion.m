@@ -86,9 +86,9 @@ static void p192_guards(void) {
     kern_return_t (*callStruct)(mach_port_t, uint32_t, const void *, size_t, void *, size_t *) =
         (kern_return_t (*)(mach_port_t, uint32_t, const void *, size_t, void *, size_t *))dlsym(iokit, "IOConnectCallStructMethod");
     kern_return_t (*callScalar)(mach_port_t, uint32_t, const uint64_t *, uint32_t,
-                                void *, size_t *, void *, size_t *, void *, size_t *) =
+                                void *, uint32_t *, void *, uint32_t *, void *, uint32_t *) =
         (kern_return_t (*)(mach_port_t, uint32_t, const uint64_t *, uint32_t,
-                           void *, size_t *, void *, size_t *, void *, size_t *))dlsym(iokit, "IOConnectCallScalarMethod");
+                           void *, uint32_t *, void *, uint32_t *, void *, uint32_t *))dlsym(iokit, "IOConnectCallScalarMethod");
     mach_port_t *pMain = (mach_port_t *)dlsym(iokit, "kIOMainPortDefault");
     if (!pMain) pMain = (mach_port_t *)dlsym(iokit, "kIOMasterPortDefault");
     if (!pMatch || !pGet || !pRel || !devCreate || !devConn || !callStruct || !callScalar || !pMain) {
