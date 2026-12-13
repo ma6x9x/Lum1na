@@ -52,7 +52,7 @@
 #import <sys/socket.h>
 #import <unistd.h>
 
-#define P183_BUILD @"p183-necp-sockattr-race-v5-tlv5"
+#define P183_BUILD @"p183-necp-sockattr-race-v6-marklen"
 
 /* the train-stable ABI number (see the option-number law above) */
 #ifndef P183_SO_NECP_ATTRIBUTES
@@ -314,10 +314,16 @@ static void *p183_getter_thread(void *arg) {
         g_p183_anom_len = g_p183_stale = g_p183_kptr = 0;
 
         /* the two live payloads (globals so the threads share them) */
+        /* v6: the value length is the string length WITHOUT the NUL. The
+           kernel copies exactly `length` bytes and appends its own NUL, so
+           the "+ 1" of v5 put an embedded NUL in the value: every reply came
+           back one byte shorter than the expected size and the classifier
+           flagged ~100% of gets as len-anomaly + stale. Those v5 counts were
+           a classifier error, not race receipts. */
         g_p183_markAlen = snprintf(g_p183_markA, sizeof g_p183_markA,
-                                   "P183A%032dA", 1) + 1;
+                                   "P183A%032dA", 1);
         g_p183_markBlen = snprintf(g_p183_markB, sizeof g_p183_markB,
-                                   "P183B%01024dB", 2) + 1;
+                                   "P183B%01024dB", 2);
         g_p183_expA = P183_TLV_HDR + g_p183_markAlen;
         g_p183_expB = P183_TLV_HDR + g_p183_markBlen;
 
@@ -340,6 +346,10 @@ static void *p183_getter_thread(void *arg) {
            @"(expected sizes: A=%d B=%d)",
            g_p183_anom_len, g_p183_stale, g_p183_kptr,
            g_p183_expA, g_p183_expB]);
+        if (g_p183_gets > 1000 && g_p183_anom_len > g_p183_gets / 2) {
+            L(@"[P2] *** IGNORED: more than half of all gets are flagged. A race");
+            L(@"[P2]     this lop-sided is a classifier error, not a receipt. ***");
+        }
     }
 
     close(s);
