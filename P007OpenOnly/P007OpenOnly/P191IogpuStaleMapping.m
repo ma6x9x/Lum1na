@@ -149,15 +149,15 @@ static void p191_guards(void) {
     mach_port_t conn = 0;
     {
         void *iokit = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
-        CFDictionaryRef (*pMatch)(CFStringRef, void *) =
-            (CFDictionaryRef (*)(CFStringRef, void *))dlsym(iokit, "IOServiceMatching");
+        CFDictionaryRef (*pMatch)(const char *) =
+            (CFDictionaryRef (*)(const char *))dlsym(iokit, "IOServiceMatching");
         io_service_t (*pGet)(mach_port_t, CFDictionaryRef) =
             (io_service_t (*)(mach_port_t, CFDictionaryRef))dlsym(iokit, "IOServiceGetMatchingService");
         kern_return_t (*pRel)(io_service_t) =
             (kern_return_t (*)(io_service_t))dlsym(iokit, "IOObjectRelease");
         mach_port_t *pMain = (mach_port_t *)dlsym(iokit, "kIOMainPortDefault");
         if (!pMain) pMain = (mach_port_t *)dlsym(iokit, "kIOMasterPortDefault");
-        svc = pGet(*pMain, pMatch(CFSTR("IOGPU"), NULL));
+        svc = pGet(*pMain, pMatch("IOGPU"));   /* C string, not CFSTR (p010/p065 law) */
         L([NSString stringWithFormat:@"IOGPU service=%u", svc]);
         void *dev = devCreate((void *)(uintptr_t)svc);
         L([NSString stringWithFormat:@"IOGPUDeviceCreate -> %p", dev]);

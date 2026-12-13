@@ -264,6 +264,10 @@ static NSString *P190ErrnoName(int e) {
     if (lawsPath) {
         NSData *d = [NSData dataWithContentsOfFile:lawsPath];
         id j = d ? [NSJSONSerialization JSONObjectWithData:d options:0 error:nil] : nil;
+        if ([j isKindOfClass:[NSDictionary class]]) {
+            id laws = j[@"laws"] ?: j[@"entries"];
+            if ([laws isKindOfClass:[NSArray class]]) j = laws;
+        }
         if ([j isKindOfClass:[NSArray class]]) {
             NSUInteger cited = 0;
             for (id law in (NSArray *)j) {
