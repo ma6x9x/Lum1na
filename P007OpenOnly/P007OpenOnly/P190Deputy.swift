@@ -41,6 +41,10 @@ enum P190Deputy {
             if vend.ok, vend.fd >= 0 {
                 let kind = vend.isDirectory ? "DIR" : "FILE"
                 lines.append("DEPUTY-OK [\(kind)] \(path) — \(vend.size) B uid=\(vend.uid) (\(label))")
+                // stage F: the fd handoff — p022GC tries the 536 file-backed
+                // registration with this deputy fd (the H2 question with a
+                // backing file the app itself could not open)
+                lines.append(P022GC_GameCenter_Sandbox_Escape.registerForeignFd(vend.fd))
                 close(vend.fd)
             } else {
                 // the error law: -12203 daemon denied, -17913 does not exist

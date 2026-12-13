@@ -374,4 +374,71 @@ static BOOL p022_guarded_read(uint64_t addr, uint64_t *outVal) {
 
 #pragma clang diagnostic pop
 
+/* ═══ p190 stage F: deputy-vended fd through the 536 file-backed lane ═══
+   H2 law (v38-v42): no-file registration is ACCEPTED but NOT instantiated;
+   the open question is whether a file backing the app itself could not open
+   (a deputy fd) changes the answer. Reuses the same packed structures and
+   discriminators as tap(). Self-contained log; the app's own container fds
+   were already covered by H2 in tap(). */
++ (NSString *)registerForeignFd:(int)fd {
+    p022_install_fault_handler();
+    NSMutableString *out = [NSMutableString string];
+    void (^L)(NSString *) = ^(NSString *s) {
+        [out appendString:s];
+        [out appendString:@"\n"];
+    };
+
+    L([NSString stringWithFormat:@"--- STAGE F: p022GC 536 lane on a deputy fd (fd=%d) ---", fd]);
+    uint8_t sinfo[P022_INFO_MAX];
+    uint8_t mappings[48];
+    uint8_t fbuf[12];
+    long r = 0;
+
+    /* fresh window: H1 used 0x180000000; never overlap it */
+    const uint64_t F_ADDR = 0x190000000ULL, F_SIZE = V41_SHARED_SIZE;
+    uint32_t sb = p022_build_sinfo(sinfo, 1);
+    p022_build_mapping(mappings, F_ADDR, F_SIZE, 0x3, 0x3);
+    p022_build_file(fbuf, (int32_t)fd, 1);
+    int eb = p022_call536(1, fbuf, mappings, sinfo, sb, &r);
+    L([NSString stringWithFormat:@"  register(file-backed, RW) → ret=%ld errno=%d (%@)",
+       r, eb, p022_errno_name(eb)]);
+
+    if (eb == 0) {
+        L(@"  accepted — instantiation discriminators:");
+        uint64_t reg = 0, sz = 0;
+        int prot = 0, maxp = 0;
+        uint32_t depth = 0;
+        if (p022_residency(F_ADDR, &reg, &sz, &prot, &maxp, &depth)) {
+            L([NSString stringWithFormat:@"  residency → region=0x%llx size=0x%llx prot=%d/%d depth=%u",
+               (unsigned long long)reg, (unsigned long long)sz, prot, maxp, depth]);
+        } else {
+            L(@"  residency → NO region at the window (v40 pattern: accepted, not mapped)");
+        }
+        p022_vm_discriminator(F_ADDR, F_SIZE);
+        uint64_t val = 0;
+        if (p022_guarded_read(F_ADDR, &val)) {
+            L([NSString stringWithFormat:@"  read OK → 0x%016llx", (unsigned long long)val]);
+            uint8_t b0 = (uint8_t)(val & 0xff);
+            if (b0 == 0x7b) {
+                L(@"  ★ first byte '{' — JSON (.ips panic report) CONTENT IS LIVE in our map ★");
+                L(@"  ★ deputy fd + 536 file-backed bind = the escape→leak joint is REAL ★");
+            } else if (val == 0x4141414141414141ULL) {
+                L(@"  0x41 readback = our own H2 control pages (should not happen here)");
+            } else {
+                L(@"  live mapping, content not identified — window is ours to scan");
+            }
+        } else {
+            L(@"  read FAULTED (caught) — registered but still not instantiated (v40 verdict holds)");
+        }
+    } else if (eb == 1) {
+        L(@"  EPERM: the MAC deny covers deputy-vended fds too — the gate is the mmap check,");
+        L(@"  not the open path. Composition dead at this joint on this build.");
+    } else {
+        L(@"  new fd-path signature from a deputy fd — classification data point");
+    }
+    L(@"  (law: this is a mapping-level read of the deputy's file — evidence class,");
+    L(@"   not KRW. hasKread stays NO.)");
+    return out;
+}
+
 @end

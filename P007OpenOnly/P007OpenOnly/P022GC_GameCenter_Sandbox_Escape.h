@@ -25,6 +25,13 @@ NS_ASSUME_NONNULL_BEGIN
 + (instancetype)sharedInstance;
 + (void)tap;
 
+/* p190 stage F — the deputy fd handoff. Registers a FOREIGN file descriptor
+   (e.g. one vended by the CoreMedia bytestream deputy) through the 536
+   shared-region call with file backing, then runs the instantiation
+   discriminators (residency / vm_read / vm_write / vm_protect / guarded
+   read). Tests H2 with a backing file the app itself could not open. */
++ (NSString *)registerForeignFd:(int)fd;
+
 @end
 
 NS_ASSUME_NONNULL_END
