@@ -182,7 +182,10 @@ static void p191_guards(void) {
     SYNC();
     /* wrapper ABI (disasm): in = {u32 ?@0, u32 1@4, u64 0@8, u64 devfield@0x10,
        u64 x1@0x18, u64 x2@0x20}; we mirror it with our surface id in x1 slot */
-    uint8_t in24[0x18]; memset(in24, 0, sizeof in24);
+    /* the wrapper disasm spans 0x28: {u32@0, u32 1@4, u64 0@8, u64 dev@0x10,
+       u64 x1@0x18 (surface id), u64 x2@0x20}. The earlier 0x18 array both
+       overflowed (stack-guard abort 17:25:51) and got the size check 0xe00002c2 */
+    uint8_t in24[0x28]; memset(in24, 0, sizeof in24);
     *(uint32_t *)(in24 + 4) = 1;
     *(uint64_t *)(in24 + 0x18) = sid;   /* x1 slot = surface id */
     uint8_t out8[8]; memset(out8, 0, sizeof out8);
