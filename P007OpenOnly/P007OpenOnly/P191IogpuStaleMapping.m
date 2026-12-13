@@ -48,6 +48,14 @@
 
 #define P191_BUILD @"p191-iogpu-stalemap-v1"
 
+/* IOSurface in the dlsym world: the type is NOT declared in the iOS SDK
+   (private framework — the macOS syntax check masked this, CI caught it) */
+typedef struct __IOSurface *IOSurfaceRef;
+typedef struct __IOSurface *(*IOSurfCreate_t)(CFDictionaryRef);
+typedef uint32_t (*IOSurfGetID_t)(IOSurfaceRef);
+typedef void *(*IOSurfBase_t)(IOSurfaceRef, uint32_t, void **);
+typedef void *(*IOSurfLock_t)(IOSurfaceRef, uint32_t);
+
 /* guarded fault plumbing */
 static sigjmp_buf p191_jmp;
 static volatile int p191_in = 0;
@@ -117,15 +125,13 @@ static void p191_guards(void) {
         @"IOSurfaceIsGlobal": @(YES),
     };
     IOSurfaceRef surf = NULL;
-    IOSurfaceRef (*surfCreate)(CFDictionaryRef) =
-        (IOSurfaceRef (*)(CFDictionaryRef))dlsym(RTLD_DEFAULT, "IOSurfaceCreate");
-    uint32_t (*surfID)(IOSurfaceRef) =
-        (uint32_t (*)(IOSurfaceRef))dlsym(RTLD_DEFAULT, "IOSurfaceGetID");
+    IOSurfCreate_t surfCreate = (IOSurfCreate_t)dlsym(RTLD_DEFAULT, "IOSurfaceCreate");
+    IOSurfGetID_t surfID = (IOSurfGetID_t)dlsym(RTLD_DEFAULT, "IOSurfaceGetID");
     if (!surfCreate || !surfID) {
         void *iof = dlopen("/System/Library/Frameworks/IOSurface.framework/IOSurface", RTLD_NOW);
         if (iof) {
-            surfCreate = (IOSurfaceRef (*)(CFDictionaryRef))dlsym(iof, "IOSurfaceCreate");
-            surfID = (uint32_t (*)(IOSurfaceRef))dlsym(iof, "IOSurfaceGetID");
+            surfCreate = (IOSurfCreate_t)dlsym(iof, "IOSurfaceCreate");
+            surfID = (IOSurfGetID_t)dlsym(iof, "IOSurfaceGetID");
         }
     }
     if (surfCreate) surf = surfCreate((__bridge CFDictionaryRef)props);
@@ -223,12 +229,10 @@ static void p191_guards(void) {
     SYNC();
     void *base = NULL;
     {
-        void *(*sBase)(IOSurfaceRef, uint32_t, void **) = (void *(*)(IOSurfaceRef, uint32_t, void **))
-            dlsym(RTLD_DEFAULT, "IOSurfaceGetBaseAddressUseVM");
+        IOSurfBase_t sBase = (IOSurfBase_t)dlsym(RTLD_DEFAULT, "IOSurfaceGetBaseAddressUseVM");
         if (sBase) base = sBase(surf, 0, NULL);
         if (!base) {
-            void *(*sLock)(IOSurfaceRef, uint32_t) = (void *(*)(IOSurfaceRef, uint32_t))
-                dlsym(RTLD_DEFAULT, "IOSurfaceLock");
+            IOSurfLock_t sLock = (IOSurfLock_t)dlsym(RTLD_DEFAULT, "IOSurfaceLock");
             if (sLock) base = sLock(surf, 1);
         }
     }
