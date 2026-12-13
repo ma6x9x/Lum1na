@@ -48,6 +48,9 @@
 
 #define P191_BUILD @"p191-iogpu-stalemap-v1"
 
+/* per-core oracle result (file scope: __block arrays of local types don't compile) */
+struct p191_core { volatile uint32_t v0, vN; int st; };
+
 /* IOSurface in the dlsym world: the type is NOT declared in the iOS SDK
    (private framework — the macOS syntax check masked this, CI caught it) */
 typedef struct __IOSurface *IOSurfaceRef;
@@ -279,16 +282,14 @@ static void p191_guards(void) {
             dlsym(RTLD_DEFAULT, "thread_policy_set");
         uint32_t e0 = 0xC0DEC0DEu, eN = 0xC0DEC0DEu ^ 0xFFF;
         __block int intact = 0, changed = 0, trapped = 0;
-        struct p191_core { volatile uint32_t v0, vN; int st; };
         __block struct p191_core p191_res[3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
         dispatch_apply(3, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
                        ^(size_t idx) {
             thread_act_t self = mach_thread_self();
             if (tPolicy) {
-                struct thread_affinity_policy ap;
+                thread_affinity_policy_data_t ap;
                 memset(&ap, 0, sizeof ap);
-                ap.affinity_is_set = TRUE;
-                ap.tag = (integer_t)idx;
+                ap.affinity_tag = (integer_t)idx;
                 tPolicy(self, THREAD_AFFINITY_POLICY, (thread_policy_t)&ap,
                         THREAD_AFFINITY_POLICY_COUNT);
             }
