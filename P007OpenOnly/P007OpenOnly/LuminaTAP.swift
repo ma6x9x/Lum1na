@@ -159,6 +159,7 @@ enum LuminaTAP {
         case "p179":        result = P179NecpFlowSpray.tap()
         case "p180":        result = P180NeonStackAlias.tap()
         case "p188":        result = P188AutoCrossFire.tap()
+        case "p189":        result = P189PrewireCapacityFire.tap()
         case "p187":        result = P187TargetHolder.tap()
         case "p186":        result = P186AutoAimFire.tap()
         case "p185":        result = P185SidRegistryCensus.tap()

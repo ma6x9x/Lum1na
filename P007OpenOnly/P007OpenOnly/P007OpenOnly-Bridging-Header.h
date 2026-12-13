@@ -185,6 +185,7 @@
 #import "P186AutoAimFire.h"
 #import "P187TargetHolder.h"
 #import "P188AutoCrossFire.h"
+#import "P189PrewireCapacityFire.h"
 #import "KRWChainT8Controller.h"
 #import "P162IOHIDReach.h"
 #import "SandboxRead.h"
