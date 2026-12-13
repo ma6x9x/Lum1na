@@ -282,7 +282,7 @@ static void p191_guards(void) {
             dlsym(RTLD_DEFAULT, "thread_policy_set");
         uint32_t e0 = 0xC0DEC0DEu, eN = 0xC0DEC0DEu ^ 0xFFF;
         __block int intact = 0, changed = 0, trapped = 0;
-        __block struct p191_core p191_res[3] = { { 0, 0, 0 }, { 0, 0, 0 }, { 0, 0, 0 } };
+        struct p191_core *p191_res = (struct p191_core *)calloc(3, sizeof(struct p191_core));
         dispatch_apply(3, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0),
                        ^(size_t idx) {
             thread_act_t self = mach_thread_self();
@@ -312,6 +312,7 @@ static void p191_guards(void) {
           @"(intact on ALL cores = no free visible; ANY changed core = stale mapping; "
           @"mixed = TLB inconsistency — re-read is mandatory law on 27.x)",
           intact, changed, trapped]);
+        free(p191_res);
     }
     L(@"L4 note: freed object = the kernel-side backing descriptor at +0x90 "
       @"(released, +0x88 cleared unwalked). v2 adds the reclaim spray after a "
