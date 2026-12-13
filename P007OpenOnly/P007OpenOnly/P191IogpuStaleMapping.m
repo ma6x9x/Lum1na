@@ -58,6 +58,7 @@ typedef struct __IOSurface *(*IOSurfCreate_t)(CFDictionaryRef);
 typedef uint32_t (*IOSurfGetID_t)(IOSurfaceRef);
 typedef void *(*IOSurfBase_t)(IOSurfaceRef, uint32_t, void **);
 typedef void *(*IOSurfLock_t)(IOSurfaceRef, uint32_t);
+typedef mach_port_t io_service_t;   /* IOKit headers are macOS-only (AGENTS.md law) */
 
 /* thread affinity comes from the public mach/thread_policy.h — no local decls */
 
