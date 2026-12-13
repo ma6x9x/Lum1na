@@ -418,6 +418,9 @@ static NSString *g_pendingArm;
         @"p183": @"T8150_24C65: 21M reads vs 158k swaps, no anomaly, no stale read",
         @"lightsword": @"T8150_24C65: calib v14 on 2026-12-13: 30552 correct, 0 wrong, "
                        @"0 foreign, 0 reclaim hits; the 8 flagged pointers equal the probe's own fill",
+        @"p101": @"T8150_24C65: the 23F77 dmaref law is absent — the RC kext holds two atomics "
+                @"in its whole code and no 16-bit op touches md+0x34; requests carry "
+                @"pDMACommand per object instead. Retain-wrap and release-skip do nothing here",
     };
     NSDictionary *have = [self lanesDoc][@"lanes"];
     for (NSString *lane in known) {
