@@ -357,8 +357,7 @@ enum LuminaLearn {
             appleSubmit,
             "ledger: \(banditURL.path)",
             "promote: \(promoteURL.path)",
-            LabLearn.autopilotLine((LuminaCatalog.luminaKRW + LuminaCatalog.luminaLive
-                                    + LuminaCatalog.luminaParked).map { $0.id }),
+            LabLearn.autopilotLine(Catalog.luminaKRW.map { $0.id }),
             ""
         ]
         var planBuf = [CChar](repeating: 0, count: 4096)
