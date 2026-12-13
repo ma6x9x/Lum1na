@@ -419,6 +419,10 @@ struct BoardSnapshot {
         case LabSkuA12X_23G71:
             if lastTap.isEmpty { return ("ident", "Ident 23G71. 43748 patched 26.6.") }
             return ("krw", "Harvest P139. Skip P044 remaining-fire. 43748 patched.")
+        case LabSkuT8150_24C65:
+            if lastTap.isEmpty { return ("ident", "Ident T8150 27.3 RC. One TAP per force-quit.") }
+            if lastTap == "ident" { return ("krw", "KERNEL: P139 + P114 then kread32.") }
+            return ("kreadtest", "kread32(kbase)==0xfeedfacf. p189 is catalog-solo (panic-possible).")
         case LabSkuT8150_24A435, LabSkuT8150_other:
             if lastTap.isEmpty { return ("ident", "Ident T8150. One TAP per force-quit.") }
             if lastTap == "ident" { return ("krw", "KERNEL: P139 + P114 then P149 isolate.") }

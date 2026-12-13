@@ -7,8 +7,10 @@
 
 #import "A14_23F77_LabOffsets.h"
 #import "A12X_23G71_LabOffsets.h"
+#import "A12X_23H30_LabOffsets.h"
 #import "T8150_24A435_LabOffsets.h"
 #import "T8150_24B156_LabOffsets.h"
+#import "T8150_24C65_LabOffsets.h"
 #import "LabRuntimeOffsets.h"
 #import "LabDeviceProfile.h"
 
@@ -218,8 +220,20 @@ static LabOffTab gA12X_other = {
 static LabOffTab gA12X_23H30 = {
     .tag = "A12X_23H30",
     LAB_A12X_FIELD_BODY,
+    /* 2026-11-20 PROVEN pins (PINS-23H30-iPad8_5.md): the symbol layer for
+       the iPad full-jailbreak port. static_base re-sourced from the 23H30
+       decode (same classic A12-era value, now honestly sourced); the ANE
+       H11 gated entry VAs recorded for RE — ane_fill_cap/table_size stay
+       1/0 (43748 patched in the 26.6+ trains), so the ANE lanes HOLD.
+       The cs2-chain struct pins + the momentarius anchor row land with the
+       companion decode; cs2/copy27 HOLDs on this SKU until then. */
+    .static_base = A12X_23H30_STATIC_BASE,
+    .socket_proto_off = A12X_23H30_SO_PROTO,
+    .socket_usecount = A12X_23H30_SOCKET_USECOUNT,
+    .ane_checkandprewire = A12X_23H30_ANE_CHECKANDPREWIRE_GATED,
+    .ane_memorymap = A12X_23H30_ANE_MEMORYMAP_GATED,
     .build_number = BUILD_23H30,
-    .build_string = "23H30"
+    .build_string = "23H30 — FULL pin table (cs2 FIELD#s re-proved == 23F77; kernproc 0xfffffff007b6ece0 both decodes; momentarius anchors in the header; copy27 lane auto-selected: 23H >= 23B)"
 };
 
 /* XR_22H311 — iPhone11,8 XR A12 on iOS 18.7.5, build 22H311. The tag now
@@ -380,6 +394,35 @@ static LabOffTab gT8150_24B156 = {
     .build_string = "24B156"
 };
 
+/* T8150 iPhone18,2 24C65 — 17 Pro Max iOS 27.3 RC. PROVEN on 24C65 only:
+   static_base, kernproc, the ANE prewire/map family, the 0x18a8 request
+   object (24-byte records at +0xa0, 256 of them). IOGPU/IOSurface absolute VAs
+   are 0 until re-derived; the field offsets and selectors are carried. */
+static LabOffTab gT8150_24C65 = {
+    .tag = "T8150_24C65",
+    .static_base = T8150_24C65_STATIC_BASE,
+    .sysmem_md = T8150_24C65_IOGPU_SYSMEM_MD,
+    .queue_create_sel = T8150_24C65_IOGPU_QUEUECREATE_SEL,
+    .submit_sel = T8150_24C65_IOGPU_SUBMIT_SEL,
+    .queue_leak = T8150_24C65_IOGPU_QUEUE_LEAK,
+    .ane_checkandprewire = T8150_24C65_ANE_CHECKANDPREWIRE,
+    .ane_memorymap = T8150_24C65_ANE_MAPREQUEST,
+    .ane_memorymap_locked = T8150_24C65_ANE_MAPLOCKED,
+    .ane_alloc_type_desc = T8150_24C65_ANE_MAPALLOC,
+    .ane_table_size = T8150_24C65_ANE_ALLOC_SIZE,
+    .ane_table_entries = T8150_24C65_ANE_TABLE_ENTRIES,
+    .ane_record_off = T8150_24C65_ANE_RECORD_OFF,
+    .ane_fill_cap = 0,
+    .res_size = 0x4000,
+    .socket_usecount = 0x23c,
+    .amfi_sel_copy = 0,
+    .amfi_sel_manifest = 0,
+    .pmap_cs_allow_off = 0,
+    .owns_replaceable = 0,
+    .build_number = BUILD_24C65,
+    .build_string = "24C65"
+};
+
 /* iPhone18,2 sibling 24A/24B builds - static_base only. ANE VAs stay 0. */
 static LabOffTab gT8150_other = {
     .tag = "T8150_other",
@@ -427,6 +470,8 @@ const LabOffTab *LabOffForSku(LabSku sku) {
             return &gT8150_24A435;
         case LabSkuT8150_24B156:
             return &gT8150_24B156;
+        case LabSkuT8150_24C65:
+            return &gT8150_24C65;
         case LabSkuT8150_other:
             return &gT8150_other;
         case LabSkuA13_other:

@@ -46,6 +46,7 @@ const char *LabDeviceProfile_sku_string(LabSku sku) {
         case LabSkuA14_other:  return "A14_other";
         case LabSkuT8150_24A435: return "T8150_24A435";
         case LabSkuT8150_24B156: return "T8150_24B156";
+        case LabSkuT8150_24C65: return "T8150_24C65";
         case LabSkuT8150_other:  return "T8150_other";
         default:               return "Unknown";
     }
@@ -78,6 +79,7 @@ const char *LabDeviceProfile_sku_string(LabSku sku) {
         case LabSkuA13_other: return @"A13_other";
         case LabSkuT8150_24A435: return @"T8150_24A435";
         case LabSkuT8150_24B156: return @"T8150_24B156";
+        case LabSkuT8150_24C65: return @"T8150_24C65";
         case LabSkuT8150_other: return @"T8150_other";
         default: return @"Unknown";
     }
@@ -94,6 +96,7 @@ const char *LabDeviceProfile_sku_string(LabSku sku) {
     BOOL i182 = [m isEqualToString:@"iPhone18,2"];
     if (i182 && [v isEqualToString:@"24A435"]) return LabSkuT8150_24A435;
     if (i182 && [v isEqualToString:@"24B156"]) return LabSkuT8150_24B156;
+    if (i182 && [v isEqualToString:@"24C65"]) return LabSkuT8150_24C65;
     if (i182 && ([v hasPrefix:@"24A"] || [v hasPrefix:@"24B"])) return LabSkuT8150_other;
     if (a14 && [v isEqualToString:@"23F77"]) return LabSkuA14_23F77;
     if (a14 && [v hasPrefix:@"21D"]) return LabSkuA14_21D50; /* 17.3.x — 12 mini */
@@ -132,6 +135,7 @@ const char *LabDeviceProfile_sku_string(LabSku sku) {
         case LabSkuA13_other:  return @"iPhone12,* A13 / not 18.x";
         case LabSkuT8150_24A435: return @"iPhone18,2 T8150 / 24A435 — 17 Pro Max iOS 27.0";
         case LabSkuT8150_24B156: return @"iPhone18,2 T8150 / 24B156 — 17 Pro Max iOS 27.2.1";
+        case LabSkuT8150_24C65: return @"iPhone18,2 T8150 / 24C65 — 17 Pro Max iOS 27.3 RC";
         case LabSkuT8150_other:  return @"iPhone18,2 T8150 / 24A/24B* sibling — static_base only";
         default:               return @"unknown";
     }
@@ -335,6 +339,10 @@ const char *LabDeviceProfile_sku_string(LabSku sku) {
             [s appendString:@"  SKIPS T8101 0x820/254, CS2 hop-1, LightSword (IOGPU pins 0). SPTM.\n"];
             [s appendString:@"  TAP pathtest for the scorecard. Probe app fires every TAP. iPhone18,1/18,3 unknown.\n"];
             break;
+        case LabSkuT8150_24C65:
+            [s appendString:@"T8150 24C65 iPhone18,2 17 Pro Max iOS 27.3 RC. static_base=0xfffffe0007004000. ANE request object 0x18a8, 24-byte records at +0xa0, 256 of them (unbounded prewire fill).\n"];
+            [s appendString:@"  PROVEN on 24C65: kernproc 0xFFFFFE0007F19758, ANE prewire 0xFFFFFE0008C6799C, map-request 0xFFFFFE0008C680A0. IOGPU/IOSurface VAs not re-derived. Do not paste 24B156 VAs.\n"];
+            break;
         case LabSkuT8150_24B156:
             [s appendString:@"T8150 24B156 iPhone18,2 17 Pro Max iOS 27.2.1. static_base=0xfffffe0007004000. ANE table 0x10b0 record+0xa0. queue_leak+0x520 sysmem_md+0x90.\n"];
             [s appendString:@"  Do not paste 24A435 VAs. kernproc PROVEN 0xFFFFFE0007F08FA8; allproc UNDERIVED. hasKread still NO.\n"];
@@ -417,6 +425,9 @@ const char *LabDeviceProfile_sku_string(LabSku sku) {
             break;
         case LabSkuT8150_24A435:
             [out appendString:@"TRACK: iPhone18,2 T8150 24A435 (17 Pro Max). KERNEL pair = P139 harvest + P114 sel-8 serializer + kread32. Home KERNEL pad / PATHS button. Isolated: p110 leak-on, p143 RocketDoor. Catalog p097 lock/unlock solo. Never paste T8101/T8027 VAs.\n"];
+            break;
+        case LabSkuT8150_24C65:
+            [out appendString:@"TRACK: iPhone18,2 T8150 24C65 (17 Pro Max iOS 27.3 RC). LabOff PROVEN: static_base, kernproc 0xFFFFFE0007F19758, ANE prewire/map family, request object 0x18a8 / records +0xa0 x 256. hasKread still NO.\n"];
             break;
         case LabSkuT8150_24B156:
             [out appendString:@"TRACK: iPhone18,2 T8150 24B156 (17 Pro Max iOS 27.2.1). LabOff PROVEN: ANE 0x10b0/+0xa0, queue_leak+0x520, sysmem_md+0x90, P152 sel4/5, kernproc 0xFFFFFE0007F08FA8. allproc UNDERIVED — hasKread still NO. Never paste 24A435 VAs.\n"];

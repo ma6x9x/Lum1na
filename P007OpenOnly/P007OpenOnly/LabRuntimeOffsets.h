@@ -25,7 +25,8 @@ typedef enum {
     LabSkuT8150_24A435,  /* iPhone18,2 + 24A435 — 17 Pro Max iOS 27.0 */
     LabSkuT8150_24B156,  /* iPhone18,2 + 24B156 — 17 Pro Max iOS 27.2.1 */
     LabSkuT8150_other,   /* iPhone18,2 + other 24A/24B builds - static_base only */
-    LabSkuA12X_23H30     /* iPad8,* + 23H30 — iPadOS 26.7.1 FIELD# only; no 23G71 VA paste */
+    LabSkuA12X_23H30,    /* iPad8,* + 23H30 — iPadOS 26.7.1 FIELD# only; no 23G71 VA paste */
+    LabSkuT8150_24C65    /* iPhone18,2 + 24C65 — 17 Pro Max iOS 27.3 RC (appended: keeps older ids) */
 } LabSku;
 
 /* A12X family: T8020 iPad8,*. 23G71 has unslid VAs; 23H30/other are FIELD# only. */
@@ -43,6 +44,7 @@ static inline int LabSkuIsA12X(LabSku sku) {
 #define BUILD_24A435   "24A435"
 #define BUILD_24B156   "24B156"
 #define BUILD_23H30    "23H30"
+#define BUILD_24C65    "24C65"
 
 // MARK: - Offset Table Structure
 typedef struct {

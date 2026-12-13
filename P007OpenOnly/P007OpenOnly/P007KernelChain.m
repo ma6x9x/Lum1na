@@ -118,7 +118,7 @@
         L([NSString stringWithFormat:@"PATH_TEST id=p114 class=disclosure result=%@", r114]);
         /* STEP 3a-prime - the 24B156 REAL CHAIN (p172 census -> p176 F1 window ->
            p159 anchors -> p154 gate; P027 law: doors persist in-process). */
-        if (sku == LabSkuT8150_24B156) {
+        if (sku == LabSkuT8150_24B156 || sku == LabSkuT8150_24C65) {
             NSString *r172 = nil, *r176 = nil, *r159 = nil, *r154 = nil;
             @try { r172 = [P172M2ContractSweep tap]; }
             @catch (NSException *e) { L([NSString stringWithFormat:@"[-] p172 exception %@", e.name]); }
