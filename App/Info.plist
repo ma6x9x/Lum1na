@@ -6,5 +6,11 @@
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>
 	<true/>
+	<!-- p187 target holder: stay unsuspended in the background so another
+	     app's IOSurfaceLookup can still resolve the held surface (note 169) -->
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
 </dict>
 </plist>
