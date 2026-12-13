@@ -421,9 +421,9 @@ static NSString *g_pendingArm;
     for (NSString *lane in known) {
         if (![have isKindOfClass:[NSDictionary class]] || !have[lane]) {
             NSArray<NSString *> *parts = [known[lane] componentsSeparatedByString:@": "];
-            [self setLane:lane status:@"closed" sku:parts[0]
-                      reason:[parts subarrayWithRange:NSMakeRange(1, parts.count - 1)]
-                              componentsJoinedByString:@": "];
+            NSString *why = [[parts subarrayWithRange:NSMakeRange(1, parts.count - 1)]
+                             componentsJoinedByString:@": "];
+            [self setLane:lane status:@"closed" sku:parts[0] reason:why];
         }
     }
     NSMutableArray<NSString *> *closed = [NSMutableArray array];
