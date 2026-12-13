@@ -187,6 +187,7 @@
 #import "P188AutoCrossFire.h"
 #import "P189PrewireCapacityFire.h"
 #import "P190SandboxChollima.h"
+#import "P191IogpuStaleMapping.h"
 #import "KRWChainT8Controller.h"
 #import "P162IOHIDReach.h"
 #import "SandboxRead.h"

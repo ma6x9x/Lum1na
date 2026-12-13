@@ -28,10 +28,28 @@
 #import <dirent.h>
 #import <errno.h>
 #import <fcntl.h>
+#import <signal.h>
+#import <setjmp.h>
 #import <string.h>
 #import <unistd.h>
 
-#define P190_BUILD @"p190-chollima-composite-v1"
+#define P190_BUILD @"p190-chollima-composite-v2"
+
+/* guarded-fault plumbing (the class-13 fallback inside LabSandboxRead aborts
+   with SIGTRAP on 24C65 — caught and recorded, the app survives) */
+static sigjmp_buf p190_jmp;
+static volatile int p190_in = 0;
+static void p190_fault(int sig) {
+    if (p190_in) { p190_in = 0; siglongjmp(p190_jmp, sig); }
+    signal(sig, SIG_DFL);
+    raise(sig);
+}
+static void p190_install_guards(void) {
+    signal(SIGTRAP, p190_fault);
+    signal(SIGSEGV, p190_fault);
+    signal(SIGBUS, p190_fault);
+    signal(SIGILL, p190_fault);
+}
 
 static NSString *P190ErrnoName(int e) {
     switch (e) {
@@ -67,7 +85,7 @@ static NSString *P190ErrnoName(int e) {
     L([NSString stringWithFormat:@"time %@   machine %@   os %@   sku %@",
        LabLocalMilitaryNow() ?: @"?",
        [LabDeviceProfile machine] ?: @"?",
-       [[LabDeviceProfile skuString] copy] ?: @"?",
+       [LabDeviceProfile osversion] ?: @"?",
        [LabDeviceProfile skuName] ?: @"?"]);
     L(@"five tools: Files (typed exact paths) + symlink (P116 swap) + X-sandbox "
       @"(deputy stage runs after this block) + Mind (laws + autopilot) + Terminal (log shape)");
@@ -137,9 +155,26 @@ static NSString *P190ErrnoName(int e) {
             }
         }
 
-        /* form 5: the P116 issue->swap->consume harness (deterministic) */
-        NSString *swap = [LabSandboxRead read:path maxBytes:65536];
-        if (swap.length > 0) {
+        /* form 5: the P116 issue->swap->consume harness (deterministic).
+           GUARDED: the tool's class-13 fallback aborts with SIGTRAP on this
+           build (two identical crashes 2026-12-13 16:26/16:27) — a trap is
+           recorded as SWAP-TRAP, the app survives, nothing is lost. */
+        p190_install_guards();
+        NSString *swap = nil;
+        int swapSig = 0;
+        if (sigsetjmp(p190_jmp, 1) == 0) {
+            p190_in = 1;
+            swap = [LabSandboxRead read:path maxBytes:65536];
+            p190_in = 0;
+        } else {
+            p190_in = 0;
+            swapSig = 1;
+        }
+        if (swapSig) {
+            L(@"  SWAP-TRAP: the harness's class-13 fallback aborts on this build "
+              @"(SIGTRAP in container_query_set_group_identifiers) — our tool, "
+              @"not an OS finding");
+        } else if (swap.length > 0) {
             if (directErr != 0) {
                 swapEscapes++;
                 L(@"  RACE-ESCAPE: P116 swap read returned bytes while direct open is denied");
