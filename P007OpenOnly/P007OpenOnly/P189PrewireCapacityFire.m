@@ -99,11 +99,11 @@
     L(@"");
     L(@"=== VERDICT ===");
     L(@"[p189] A kernel panic after this line = the RC prewire wrote past its");
-    L("[p189] object (the 43748 class is live on 27.3 with a 300-input request).");
-    L("[p189] 'client fire: evaluate ok' and no panic = the request was accepted;");
-    L("[p189] the write then landed in the slack or a neighbour of the same zone.");
-    L("[p189] No 'evaluate ok' line = the client library refused the 300-input");
-    L("[p189] request before the kernel saw it (the 27.0 behaviour).");
+    L(@"[p189] object (the 43748 class is live on 27.3 with a 300-input request).");
+    L(@"[p189] 'client fire: evaluate ok' and no panic = the request was accepted;");
+    L(@"[p189] the write then landed in the slack or a neighbour of the same zone.");
+    L(@"[p189] No 'evaluate ok' line = the client library refused the 300-input");
+    L(@"[p189] request before the kernel saw it (the 27.0 behaviour).");
     L(@"[=] NEVER hasKread.");
 
     if (fd >= 0) { fcntl(fd, F_FULLFSYNC); close(fd); }
