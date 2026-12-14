@@ -62,6 +62,18 @@ static void L(NSString *s) {
 static void Lf(NSString *fmt, ...) { va_list a; va_start(a, fmt);
     NSString *l = [[NSString alloc] initWithFormat:fmt arguments:a]; va_end(a); L(l); }
 
+/* the arm law (p192 shape): SELF-ARMING by default; the kill-switch file
+   Documents/p136_noarm.txt reverts to the manual arm file law. */
+static BOOL p136_armed(void) {
+    NSString *docs = [NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:
+            [docs stringByAppendingPathComponent:@"p136_noarm.txt"]])
+        return [[NSFileManager defaultManager] fileExistsAtPath:
+            [docs stringByAppendingPathComponent:@"p136_arm.txt"]];
+    return YES;
+}
+
 static atomic_int g_stop;
 static atomic_ulong ga_rounds, ga_commits, ga_recycles, ga_fails;
 static CFMutableDictionaryRef g_dict;
@@ -149,6 +161,13 @@ static void p136_bandit(const char *outcome) {
     L(@"  GPU mapping bound to OUR pages) + reclaim + the latched kick,");
     L(@"  with the fence machinery churn live = the aimable-write state.");
     L(@"[!] PANIC-POSSIBLE; one tap per force-quit.");
+    if (!p136_armed()) {
+        L(@"[arm] kill switch p136_noarm.txt present and no p136_arm.txt — "
+          @"MANUAL ARM LAW: create Documents/p136_arm.txt and re-tap.");
+        return P136R();
+    }
+    L(@"[arm] SELF-ARMED (kill switch p136_noarm.txt absent — the tap is "
+          @"the deliberate act).");
 
     NSString *stop = [LabDeviceProfile stopUnlessA14_23F77:@"p136"];
     if (stop) { L(stop); p136_bandit("gated"); return P136R(); }

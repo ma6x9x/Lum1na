@@ -17,6 +17,40 @@
 #import <mach/mach.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
+#import <setjmp.h>
+#define _XOPEN_SOURCE 1
+#import <ucontext.h>
+#import <signal.h>
+#import <unistd.h>
+
+/* p192-law fault guards: a death INSIDE the dangerous call must not take
+   the verdict with it. The handler records the fault address (the far
+   signature — the measurement!) and jumps back to the log-and-continue. */
+static sigjmp_buf b1b2_jmp;
+static volatile int b1b2_in = 0;
+static volatile int b1b2_fsig = 0;
+static volatile unsigned long b1b2_far = 0;
+static void b1b2_fault(int sig, siginfo_t *si, void *uc) {
+    if (b1b2_in) {
+        b1b2_in = 0; b1b2_fsig = sig;
+        ucontext_t *c = (ucontext_t *)uc;
+        #if defined(__arm64__) || defined(__aarch64__)
+        b1b2_far = (unsigned long)c->uc_mcontext->__es.__far;
+#else
+        b1b2_far = (unsigned long)c->uc_mcontext->__es.__err;
+#endif
+        siglongjmp(b1b2_jmp, sig);
+    }
+    { struct sigaction d; memset(&d,0,sizeof d); d.sa_handler = SIG_DFL; sigaction(sig, &d, NULL); }
+    raise(sig);
+}
+static void b1b2_guards(void) {
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = b1b2_fault; sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);  sigaction(SIGTRAP, &sa, NULL);
+}
 #import <stdarg.h>
 #import <stdio.h>
 #import <string.h>
@@ -131,8 +165,11 @@ typedef kern_return_t (*IOConnectCallMethod_t)(
     [_log_buf appendString:out];
     if (_log_fd >= 0) {
         const char *s = out.UTF8String;
-        if (s)
+        if (s) {
             write(_log_fd, s, strlen(s));
+            fcntl(_log_fd, F_FULLFSYNC);   /* v8: per-line fsync — a mid-call
+                                              death must not eat the verdict */
+        }
     }
 }
 
@@ -580,10 +617,26 @@ static int isHeapPtr(void *p) {
 
     [self lg:@"submit sel=%u conn=0x%x in=[qid=%u,0,count=1,stride=0x%x] +0x10=0 +0x18=0",
           A14_23F77_IOGPU_SUBMIT_SEL, conn, _qid, _stride];
-    kern_return_t kr = _iocall(conn, A14_23F77_IOGPU_SUBMIT_SEL,
-                               in, A14_23F77_IOGPU_SUBMIT_SCIN,
-                               &entry, sizeof(entry),
-                               &out, &nout, NULL, NULL);
+    /* v8: the kick is fault-guarded (p192 law) — a death inside the submit
+       becomes a LOGGED receipt (signal + far), not a lost session. */
+    b1b2_guards();
+    kern_return_t kr;
+    if (sigsetjmp(b1b2_jmp, 1) == 0) {
+        b1b2_in = 1;
+        kr = _iocall(conn, A14_23F77_IOGPU_SUBMIT_SEL,
+                     in, A14_23F77_IOGPU_SUBMIT_SCIN,
+                     &entry, sizeof(entry),
+                     &out, &nout, NULL, NULL);
+        b1b2_in = 0;
+    } else {
+        b1b2_in = 0;
+        [self lg:@"[FAULT-RECEIPT] the submit faulted in-process: sig=%d far=0x%lx",
+              b1b2_fsig, b1b2_far];
+        [self lg:@"  (a 0x10-class far = the NQ window stayed NULL; a 0x42-class or"
+              @" stale-GVA-class far = the kick touched chosen/stale content —"
+              @" either is the route-C receipt. Panic = the .ips still wins.)"];
+        return [self endLog];
+    }
     [self lg:@"submit kr=0x%x out=0x%llx", kr, out];
 
     if (kr == KERN_SUCCESS)

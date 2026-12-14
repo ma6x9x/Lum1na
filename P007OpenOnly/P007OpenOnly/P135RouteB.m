@@ -24,6 +24,69 @@
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
 #import <fcntl.h>
+#import <setjmp.h>
+#define _XOPEN_SOURCE 1
+#import <ucontext.h>
+#import <signal.h>
+#import <unistd.h>
+
+static void Lf(NSString *fmt, ...);
+
+/* p192-law fault guards, p135 edition: the NQ trap IS the measurement.
+   A fault inside the trap is no longer a lost session — the handler logs
+   the signal and the FAULT ADDRESS (the far signature: 0x10 = corpus
+   window NULL; 0x42-class = the groom TAMED the deref) and continues. */
+static sigjmp_buf p135_jmp;
+static volatile int p135_in = 0;
+static volatile int p135_fsig = 0;
+static volatile unsigned long p135_far = 0;
+static void p135_fault(int sig, siginfo_t *si, void *uc) {
+    if (p135_in) {
+        p135_in = 0; p135_fsig = sig;
+        ucontext_t *c = (ucontext_t *)uc;
+        #if defined(__arm64__) || defined(__aarch64__)
+        p135_far = (unsigned long)c->uc_mcontext->__es.__far;
+#else
+        p135_far = (unsigned long)c->uc_mcontext->__es.__err;
+#endif
+        siglongjmp(p135_jmp, sig);
+    }
+    { struct sigaction d; memset(&d,0,sizeof d); d.sa_handler = SIG_DFL; sigaction(sig, &d, NULL); }
+    raise(sig);
+}
+static void p135_guards(void) {
+    struct sigaction sa; memset(&sa, 0, sizeof sa);
+    sa.sa_sigaction = p135_fault; sa.sa_flags = SA_SIGINFO | SA_RESETHAND;
+    sigemptyset(&sa.sa_mask);
+    sigaction(SIGSEGV, &sa, NULL); sigaction(SIGBUS, &sa, NULL);
+    sigaction(SIGILL, &sa, NULL);  sigaction(SIGTRAP, &sa, NULL);
+}
+/* the arm law (p192 shape): SELF-ARMING by default; the kill-switch file
+   Documents/p135_noarm.txt reverts to the manual arm file law. */
+static BOOL p135_armed(void) {
+    NSString *docs = [NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
+    if ([[NSFileManager defaultManager] fileExistsAtPath:
+            [docs stringByAppendingPathComponent:@"p135_noarm.txt"]])
+        return [[NSFileManager defaultManager] fileExistsAtPath:
+            [docs stringByAppendingPathComponent:@"p135_arm.txt"]];
+    return YES;
+}
+static void p135_trap(NSString *tag, NSString *(^call)(void)) {
+    p135_guards();
+    int fsig = 0; unsigned long far = 0;
+    if (sigsetjmp(p135_jmp, 1) == 0) {
+        p135_in = 1;
+        NSString *r = call();
+        p135_in = 0;
+        Lf(@"  %@: %@", tag, r.length ? r : @"(empty)");
+    } else {
+        p135_in = 0; fsig = p135_fsig; far = p135_far;
+        Lf(@"  %@ [FAULT-RECEIPT] sig=%d far=0x%lx", tag, fsig, far);
+        Lf(@"    far=0x10-class = the corpus window stayed NULL; "
+           @"far in 0x42-class = the deref read CHOSEN content (TAMED).");
+    }
+}
 #import <stdint.h>
 #import <stdio.h>
 #import <string.h>
@@ -96,17 +159,19 @@ static void p135_bandit(const char *outcome) {
     L(@"  groom ladder done (8 alloc/free rounds; the ctx slot's zone is");
     L(@"  now hot with 0x42-class content).");
 
-    /* ---- stage 2: the p027 NQ trap, twice ---- */
+    /* ---- stage 2: the p027 NQ trap, twice (fault-guarded; the far IS
+       the receipt — v8: a death inside the trap is now a logged line) ---- */
+    if (!p135_armed()) {
+        L(@"[arm] kill switch p135_noarm.txt present and no p135_arm.txt — "
+          @"MANUAL ARM LAW: create Documents/p135_arm.txt and re-tap.");
+        p135_bandit("disarmed"); return P135R();
+    }
     L(@"=== STAGE TRAP: [p027] NQ fire x2 — the signature comparison ===");
-    L(@"[IN FLIGHT] the trap may end the session — fsync law is live.");
+    L(@"[IN FLIGHT] fault-guarded now; a in-trap death logs a FAULT-RECEIPT line.");
     L(@"  corpus signature: far=0x0000000000000010 (ctx+0x10, x5).");
     L(@"  tamed signature:  far in 0x42-class / pattern-derived.");
-    NSString *r1 = [P027MetalCallback tap];
-    Lf(@"  trap 1: %@", r1.length ? [r1 isKindOfClass:[NSString class]]
-           ? [r1 stringByReplacingOccurrencesOfString:@"\n" withString:@" | "]
-           : @"(non-string)" : @"(empty)");
-    NSString *r2 = [P027MetalCallback finish:@"p135-trap2"];
-    Lf(@"  trap 2: %@", r2.length ? r2 : @"(empty)");
+    p135_trap(@"trap 1", ^{ return [P027MetalCallback tap]; });
+    p135_trap(@"trap 2", ^{ return [P027MetalCallback finish:@"p135-trap2"]; });
 
     /* ---- honest verdict ---- */
     L(@"=== VERDICT (route B, honest — if we died, this block is what");
