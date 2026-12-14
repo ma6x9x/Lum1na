@@ -39,7 +39,7 @@ extern kern_return_t mach_vm_allocate(vm_map_t, mach_vm_address_t *, mach_vm_siz
 #import <stdlib.h>
 #import <unistd.h>
 
-#define P136_BUILD   @"p136-routec-v3-tight"
+#define P136_BUILD   @"p136-routec-v8-guarded"
 #define P136_SURF_W  64
 #define P136_SURF_H  64
 #define P136_RECYCLE 64
