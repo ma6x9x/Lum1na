@@ -625,6 +625,11 @@ static int isHeapPtr(void *p) {
           A14_23F77_IOGPU_SUBMIT_SEL, conn, _qid, _stride];
     /* v8: the kick is fault-guarded (p192 law) — a death inside the submit
        becomes a LOGGED receipt (signal + far), not a lost session. */
+    [self lg:@"known on 24C65: after an accepted raw submit this process dies in "
+              @"IOGPUNotificationQueueDispatchAvailableCompletionNotifications (read at 0x10, "
+              @"NULL context) on the com.Metal.CompletionQueueDispatch thread — 5 crash reports "
+              @"21:51-21:52. That is a crash in our own process; the guard below only covers "
+              @"a fault on THIS thread and cannot catch it."];
     b1b2_guards();
     kern_return_t kr;
     if (sigsetjmp(b1b2_jmp, 1) == 0) {
