@@ -9,6 +9,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Occupancy HIT is not hasKread. Do not remaining-fire 254.
 @interface P044AksKaslrReach : NSObject
 + (NSString *)tap NS_SWIFT_NAME(tap());
+/// v78: call first thing in the app init. Read-only lookup census of ids
+/// that exist before this process does anything (target attribution).
++ (void)birthCensus NS_SWIFT_NAME(birthCensus());
 @end
 
 NS_ASSUME_NONNULL_END

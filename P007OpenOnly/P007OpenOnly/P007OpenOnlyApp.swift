@@ -16,6 +16,8 @@ struct P007OpenOnlyApp: App {
     @StateObject private var l10n = L10n.shared
 
     init() {
+        // v78: record which IOSurface ids exist before any probe runs (p044 target attribution)
+        P044AksKaslrReach.birthCensus()
         // 28951 child mode: runs tests and _exit()s before any UI if argv has --sb-child
         SpawnAttrsProbe.runChildIfNeeded()
         // Disable Metal debug/capture layers BEFORE any Metal object is created

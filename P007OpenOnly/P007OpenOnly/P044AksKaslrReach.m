@@ -166,7 +166,7 @@ extern int proc_name(int pid, void *buffer, uint32_t buffersize);
 #import <math.h>
 #import <objc/message.h>
 
-#define P044_BUILD @"p044-v75.2-inlineopen"
+#define P044_BUILD @"p044-v78-attributed"
 
 #define INPUT_COUNT 191
 /* v73: P034 class. kdata = msgh_size + 0x24. ANE table view is 0x820.
@@ -982,6 +982,20 @@ static p044_sf_lock_t p044_sfLock;
 static p044_sf_lock_t p044_sfUnlock;
 static p044_sf_lookup_t p044_sfLookup; /* v51 */
 static p044_sf_usecount_t p044_sfUseCount; /* v52 */
+/* v78 ATTRIBUTION. Birth census: taken in the app's init(), before any probe
+   runs. A sid that already resolved there existed before this process did
+   anything, so it is not a surface this process created. Device lesson
+   (20:33 -> 20:35): sid 117 was a 15 MB in-use surface in p152 and a 16 KB
+   zeroed one two minutes later in p044 — ids are recycled, so an id from an
+   earlier tap proves nothing. */
+typedef uint32_t (*p044_sf_u32_t)(CFTypeRef surf);
+enum { P044_SID_MAX = 1200 };
+typedef struct { uint32_t size, fmt, w, h, bpr; uint8_t live; } p044_sid_desc;
+static p044_sid_desc g_birth[P044_SID_MAX + 1];
+static int g_birthDone = 0;
+static int g_targetKind = 0;   /* v78: 1 = guest-proven, 2 = foreign gate passed */
+static void p044_sf_resolve_v78(void);            /* defined with the other v78 helpers */
+static int  p044_target_gate(uint32_t sid, CFTypeRef f, NSString **why);
 
 static int p044_surface_syms(NSMutableString *out) {
     if (p044_sfCreate && p044_sfGetID) return 1;
@@ -993,6 +1007,7 @@ static int p044_surface_syms(NSMutableString *out) {
     p044_sfUnlock  = (p044_sf_lock_t)dlsym(RTLD_DEFAULT, "IOSurfaceUnlock");
     p044_sfLookup  = (p044_sf_lookup_t)dlsym(RTLD_DEFAULT, "IOSurfaceLookup"); /* v51 */
     p044_sfUseCount = (p044_sf_usecount_t)dlsym(RTLD_DEFAULT, "IOSurfaceGetUseCount"); /* v52 */
+    p044_sf_resolve_v78(); /* width / height / row / format (NULL-tolerant) */
     [out appendFormat:@"  IOSurface dlsym: create=%d getid=%d base=%d allocsz=%d lock=%d unlock=%d lookup=%d usecount=%d\n",
         p044_sfCreate != NULL, p044_sfGetID != NULL, p044_sfBase != NULL,
         p044_sfAllocSz != NULL, p044_sfLock != NULL, p044_sfUnlock != NULL,
@@ -1347,6 +1362,7 @@ static int p044_ane_build_request(NSMutableString *out) {
                staged surfaces, (b) size must still be 0x4000, (c) refresh the
                pre-fire snapshot so the pre/post diff measures only the fire. */
             int aliased = 0;
+            NSString *gwhy = nil;
             uint32_t fSid = p044_sfGetID ? p044_sfGetID(f) : 0;
             for (uint32_t k = 0; k < g_nSurf; k++) {
                 if (g_surfSids[k] && g_surfSids[k] == fSid) { aliased = 1; break; }
@@ -1377,6 +1393,11 @@ static int p044_ane_build_request(NSMutableString *out) {
                 [out appendFormat:@"  [v57] sid %u size changed %zu → own output fallback "
                                   @"(consumer validates size; not our 0x4000 target)\n",
                     fsid, fsz];
+                P044_RELEASE(f);
+                g_foreignOutSid = 0;
+            } else if (!p044_target_gate(fsid, f, &gwhy)) {
+                [out appendFormat:@"  [v78] target sid=%u REJECTED at arm time: %@ — lane dropped, own output\n",
+                    fsid, gwhy];
                 P044_RELEASE(f);
                 g_foreignOutSid = 0;
             } else {
@@ -2560,6 +2581,167 @@ static int p044_neon_rpc_alive(void)
     return y;
 }
 
+/* ---- v78 attribution helpers ------------------------------------------- */
+static p044_sf_u32_t p044_sfFmt, p044_sfW, p044_sfH, p044_sfBpr;
+static NSString *p044_docs_dir(void) {
+    return NSSearchPathForDirectoriesInDomains(
+        NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+}
+static void p044_sf_resolve_v78(void) {
+    if (!p044_sfFmt)  p044_sfFmt  = (p044_sf_u32_t)dlsym(RTLD_DEFAULT, "IOSurfaceGetPixelFormat");
+    if (!p044_sfW)    p044_sfW    = (p044_sf_u32_t)dlsym(RTLD_DEFAULT, "IOSurfaceGetWidth");
+    if (!p044_sfH)    p044_sfH    = (p044_sf_u32_t)dlsym(RTLD_DEFAULT, "IOSurfaceGetHeight");
+    if (!p044_sfBpr)  p044_sfBpr  = (p044_sf_u32_t)dlsym(RTLD_DEFAULT, "IOSurfaceGetBytesPerRow");
+}
+static void p044_sid_desc_of(CFTypeRef f, p044_sid_desc *d) {
+    memset(d, 0, sizeof *d);
+    if (!f) return;
+    d->live = 1;
+    d->size = p044_sfAllocSz ? (uint32_t)p044_sfAllocSz(f) : 0;
+    p044_sf_resolve_v78();
+    d->fmt = p044_sfFmt ? p044_sfFmt(f) : 0;
+    d->w   = p044_sfW   ? p044_sfW(f)   : 0;
+    d->h   = p044_sfH   ? p044_sfH(f)   : 0;
+    d->bpr = p044_sfBpr ? p044_sfBpr(f) : 0;
+}
+/* 0 = ours (staged by this probe, or the surface this install holds for the
+   guest loop); 1 = not in the birth set, so it appeared after this process
+   started (ours, or something reacting to us); 2 = present at process birth
+   with an unchanged descriptor; 3 = id was in the birth set but the
+   descriptor changed (recycled); -1 = no birth census. */
+static int p044_sid_class(uint32_t sid, CFTypeRef f) {
+    for (uint32_t k = 0; k < g_nSurf; k++)
+        if (g_surfSids[k] && g_surfSids[k] == sid) return 0;
+    if (g_guestHold && ((g_guestHoldSid && g_guestHoldSid == sid) || CFEqual(g_guestHold, f)))
+        return 0;
+    if (!g_birthDone) return -1;
+    if (sid <= P044_SID_MAX && g_birth[sid].live) {
+        p044_sid_desc d; p044_sid_desc_of(f, &d);
+        return (d.size == g_birth[sid].size && d.fmt == g_birth[sid].fmt &&
+                d.w == g_birth[sid].w && d.h == g_birth[sid].h &&
+                d.bpr == g_birth[sid].bpr) ? 2 : 3;
+    }
+    return 1;
+}
+static NSString *p044_cls_name(int c) {
+    switch (c) {
+        case 0:  return @"ours";
+        case 1:  return @"after-birth";
+        case 2:  return @"pre-existing";
+        case 3:  return @"recycled-id";
+        default: return @"no-birth-census";
+    }
+}
+/* v78 FOREIGN TARGET GATE. Returns 0 (and a reason) unless the target is
+   either guest-proven (the magic tile) or foreign by every test we can run
+   from userland. A zeroed, unmapped surface is rejected even if it might be
+   foreign: it cannot be told from a fresh surface of our own. */
+static int p044_target_gate(uint32_t sid, CFTypeRef f, NSString **why) {
+    if (why) *why = nil;
+    if (!f) { if (why) *why = @"does not resolve from this task"; return 0; }
+    uint32_t rt = p044_sfGetID ? p044_sfGetID(f) : sid;
+    if (rt != sid) {
+        if (why) *why = [NSString stringWithFormat:@"round-trip broken (GetID=%u)", rt];
+        return 0;
+    }
+    size_t sz = p044_sfAllocSz ? p044_sfAllocSz(f) : 0;
+    if (sz != P044_REQ_OUT_BYTES) {
+        if (why) *why = [NSString stringWithFormat:@"size %zu is not the 0x4000 the output needs", sz];
+        return 0;
+    }
+    int cls = p044_sid_class(sid, f);
+    if (cls == 0) { if (why) *why = @"one of our own surfaces"; return 0; }
+    uint8_t head[64] = {0};
+    int got = 0;
+    if (p044_sfLock(f, 1, NULL) == 0) {
+        uint8_t *b = (uint8_t *)p044_sfBase(f);
+        if (b) { memcpy(head, b, sizeof head); got = 1; }
+        p044_sfUnlock(f, 1, NULL);
+    }
+    if (got) {
+        int magic = 1;
+        for (int i = 0; i < 64; i++) if (head[i] != ((i & 1) ? 0x4b : 0x1d)) { magic = 0; break; }
+        if (magic) return 1;
+    }
+    if (cls != 2) {
+        if (why) *why = [NSString stringWithFormat:@"class %@ — only a surface that existed before this process started is claimable as foreign",
+                         p044_cls_name(cls)];
+        return 0;
+    }
+    uint32_t uc = p044_sfUseCount ? p044_sfUseCount(f) : 0;
+    if (uc < 1) {
+        if (why) *why = @"useCount=0 (nobody has it mapped)";
+        return 0;
+    }
+    if (!got) { if (why) *why = @"content unreadable"; return 0; }
+    int nz = 0;
+    for (int i = 0; i < 64; i++) if (head[i]) { nz = 1; break; }
+    if (!nz) { if (why) *why = @"content is all zero"; return 0; }
+    return 2;
+}
+/* v78: one path for every target, file override and census pick alike:
+   gate, then byte-stable across a 1.2 s read-only re-diff, then the gate
+   again (the id may be recycled inside the window). Read-only locks only. */
+static void p044_check_target(uint32_t sid, BOOL fileTarget, NSMutableString *out) {
+    CFTypeRef f = p044_sfLookup(sid);
+    NSString *why = nil;
+    int kind = 0;
+    if (!f) {
+        [out appendFormat:@"  [v78] %@ sid %u does not resolve from this task — not armed\n",
+            fileTarget ? @"file target" : @"candidate", sid];
+        return;
+    }
+    kind = p044_target_gate(sid, f, &why);
+    if (!kind) {
+        [out appendFormat:@"  [v78] %@ sid %u REJECTED: %@ — not armed on it\n",
+            fileTarget ? @"file target" : @"candidate", sid, why];
+        P044_RELEASE(f);
+        return;
+    }
+    size_t sz = p044_sfAllocSz ? p044_sfAllocSz(f) : 0;
+    uint32_t ucA = p044_sfUseCount ? p044_sfUseCount(f) : 0;
+    uint8_t snapA[sizeof(g_foreignSnap)], snapB[sizeof(g_foreignSnap)];
+    BOOL gotA = NO, gotB = NO;
+    if (p044_sfLock(f, 1, NULL) == 0) {
+        uint8_t *b = (uint8_t *)p044_sfBase(f);
+        if (b) { memcpy(snapA, b, sizeof snapA); gotA = YES; }
+        p044_sfUnlock(f, 1, NULL);
+    }
+    P044_RELEASE(f);
+    if (!gotA) {
+        [out appendFormat:@"  [v78] candidate sid=%u size=%zu: pre snapshot FAILED — skipped\n", sid, sz];
+        return;
+    }
+    [NSThread sleepForTimeInterval:1.2];
+    f = p044_sfLookup(sid);
+    if (!f) {
+        [out appendFormat:@"  [v78] candidate sid=%u died inside the stillness window — skipped\n", sid];
+        return;
+    }
+    int kind2 = p044_target_gate(sid, f, &why);
+    uint32_t ucB = p044_sfUseCount ? p044_sfUseCount(f) : 0;
+    if (kind2 && p044_sfLock(f, 1, NULL) == 0) {
+        uint8_t *b = (uint8_t *)p044_sfBase(f);
+        if (b) { memcpy(snapB, b, sizeof snapB); gotB = YES; }
+        p044_sfUnlock(f, 1, NULL);
+    }
+    P044_RELEASE(f);
+    if (!kind2) {
+        [out appendFormat:@"  [v78] candidate sid=%u REJECTED after the stillness window: %@ — not armed\n",
+            sid, why];
+        return;
+    }
+    BOOL still = gotB && memcmp(snapA, snapB, sizeof snapA) == 0;
+    [out appendFormat:@"  [v78] candidate sid=%u size=%zu %@ (useCount %u→%u)\n",
+        sid, sz, still ? @"STABLE — target picked" : @"moving — skipped", ucA, ucB];
+    if (still) {
+        g_foreignOutSid = sid;
+        g_foreignUsePre = ucB;
+        memcpy(g_foreignSnap, snapB, sizeof(g_foreignSnap));
+        g_foreignSnapValid = 1;
+        g_targetKind = kind2;
+    }
+}
 + (NSString *)tap {
     NSMutableString *out = [NSMutableString string];
     [out appendFormat:@"=== p044 session %@ BUILD %@ ===\n",
@@ -3311,6 +3493,10 @@ static int p044_neon_rpc_alive(void)
             ourSids[nOur++] = g_guestHoldSid;
         uint32_t forFirst[8]; size_t nFirst = 0;
         int foreignHits = 0, lookNull = 0, censusDumps = 0;
+        /* v78: per-class counts + a sid map for cross-install diffing */
+        int clsCount[4] = {0, 0, 0, 0};
+        NSMutableString *sidMap = [NSMutableString stringWithString:
+            @"sid\talloc\tformat\twidth\theight\tbytesPerRow\tuseCount\tclass\n"];
         for (uint32_t sid = 1; sid <= 1200; sid++) {
             CFTypeRef f = p044_sfLookup(sid);
             if (!f) { lookNull++; continue; }
@@ -3320,6 +3506,14 @@ static int p044_neon_rpc_alive(void)
             if (!ours) {
                 foreignHits++;
                 size_t sz = p044_sfAllocSz ? p044_sfAllocSz(f) : 0;
+                int cls = p044_sid_class(sid, f);
+                if (cls >= 0 && cls <= 3) clsCount[cls]++;
+                p044_sid_desc d; p044_sid_desc_of(f, &d);
+                uint32_t ucm = p044_sfUseCount ? p044_sfUseCount(f) : 0;
+                [sidMap appendFormat:@"%u\t%u\t%c%c%c%c\t%u\t%u\t%u\t%u\t%@\n",
+                    sid, d.size,
+                    (d.fmt >> 24) & 0xff, (d.fmt >> 16) & 0xff, (d.fmt >> 8) & 0xff, d.fmt & 0xff,
+                    d.w, d.h, d.bpr, ucm, p044_cls_name(cls)];
                 /* v62 ROUND-TRIP probe: does lookup(arg)->GetID return the
                    arg? The 128-fire saw census arg 310 resolve to a surface
                    reported as GetID 312535552 — if the id spaces really
@@ -3350,12 +3544,22 @@ static int p044_neon_rpc_alive(void)
                    PHASE 3c — the 16:57 EMBERFORGE re-test never armed. Only
                    0x4000-sized targets can pass the v57 size gate, so only
                    they are worth the 1.2 s stillness window. */
-                if (sz == P044_REQ_OUT_BYTES && nFirst < 8) forFirst[nFirst++] = sid;
+                /* v78: only pre-existing surfaces are candidates */
+                if (sz == P044_REQ_OUT_BYTES && cls == 2 && nFirst < 8) forFirst[nFirst++] = sid;
             }
             P044_RELEASE(f);
         }
-        [out appendFormat:@"  census: lookup-null=%d foreign-hits=%d ours=%zu\n",
+        [out appendFormat:@"  census: lookup-null=%d not-staged=%d ours=%zu\n",
             lookNull, foreignHits, nOur];
+        {
+            NSString *mp = [[p044_docs_dir() stringByAppendingPathComponent:@"p044_sid_map.txt"] copy];
+            [sidMap writeToFile:mp atomically:YES encoding:NSUTF8StringEncoding error:nil];
+        }
+        [out appendFormat:@"  [v78] classes: ours=%d after-birth=%d pre-existing=%d recycled-id=%d "
+                          @"(birth census %@). Map -> Documents/p044_sid_map.txt. "
+                          @"Only pre-existing + in use + non-zero is claimable as foreign.\n",
+            clsCount[0], clsCount[1], clsCount[2], clsCount[3],
+            g_birthDone ? @"taken at process start" : @"NOT taken — nothing is claimable"];
         /* v56 STILLNESS CHECK (note 126 §3): a target that mutates on its own
            (Siri VAD / our own CoreML staging surfaces — the census "foreign"
            band is most likely our OWN staging, not cross-process) poisons the
@@ -3363,96 +3567,21 @@ static int p044_neon_rpc_alive(void)
            false positive. Pick the first candidate byte-stable across a
            1.2 s read-only re-diff; movers are skipped (excludes live
            writers). Read-only lock (kIOSurfaceLockReadOnly=1) — no writes. */
+        /* v78: file override and census picks go through the same gate. */
         if (p044TargetSidOverride) {
-            /* v62: file target wins — stillness pick skipped (the LC-guest
-               loop's target is chosen by the guest, not by us; stillness
-               can't be assumed for a live guest app). The v57 build-time
-               re-validation + the new round-trip check gate the lane. */
-            g_foreignOutSid = p044TargetSidOverride;
-            [out appendFormat:@"  [v62] OUT-SID TARGET=%u (file override — stillness pick skipped; census kept for forensics)\n",
-                g_foreignOutSid];
-            /* v64 fix: HONEST early round-trip. The old code printed a zero
-               snap0 "(stillness-checked)" line here WITHOUT ever resolving
-               the file target (the 10:51 Lane B run read as a resolved
-               zeroed surface when no lookup had happened — the only real
-               lookup was the 3c arm-time one). Resolve NOW so the guest
-               surface's foreign-lookup verdict lands at 3a.5. */
-            {
-                CFTypeRef ft = p044_sfLookup(g_foreignOutSid);
-                if (!ft) {
-                    [out appendFormat:@"  [v64] FILE-TARGET sid %u NOT RESOLVABLE from this task at 3a.5 — guest surface dead, task-owned (owner boundary, note 163), or not shared-registry class. Arm-time re-validation retries at 3c.\n",
-                        g_foreignOutSid];
-                } else {
-                    uint32_t frt = p044_sfGetID ? p044_sfGetID(ft) : 0;
-                    uint32_t fuc = p044_sfUseCount ? p044_sfUseCount(ft) : 0;
-                    uint8_t f8[8] = {0};
-                    if (p044_sfLock(ft, 1, NULL) == 0) {
-                        uint8_t *fb = (uint8_t *)p044_sfBase(ft);
-                        if (fb) {
-                            memcpy(f8, fb, 8);
-                            memcpy(g_foreignSnap, fb, sizeof(g_foreignSnap));
-                            g_foreignSnapValid = 1;
-                        }
-                        p044_sfUnlock(ft, 1, NULL);
-                    }
-                    g_foreignUsePre = fuc;
-                    [out appendFormat:@"  [v64] FILE-TARGET sid %u RESOLVES at 3a.5: rt=%u useCount=%u snap8=%02x%02x%02x%02x %02x%02x%02x%02x (guest tile = LE 1d 4b repeating)%@\n",
-                        g_foreignOutSid, frt, fuc,
-                        f8[0], f8[1], f8[2], f8[3], f8[4], f8[5], f8[6], f8[7],
-                        (frt == g_foreignOutSid) ? @" — round-trip OK" : @" — rt MISMATCH (alias): lane drops"];
-                    P044_RELEASE(ft);
-                }
-            }
+            [out appendFormat:@"  [v62] OUT-SID TARGET=%u (file override — guest loop)\n",
+                p044TargetSidOverride];
+            p044_check_target(p044TargetSidOverride, YES, out);
         }
-        for (size_t k = 0; k < nFirst && g_foreignOutSid == 0; k++) {
-            uint32_t sid = forFirst[k];
-            CFTypeRef f = p044_sfLookup(sid);
-            if (!f) continue;
-            size_t sz = p044_sfAllocSz ? p044_sfAllocSz(f) : 0;
-            uint8_t snapA[sizeof(g_foreignSnap)], snapB[sizeof(g_foreignSnap)];
-            uint32_t ucA = p044_sfUseCount ? p044_sfUseCount(f) : 0;
-            BOOL gotA = NO, gotB = NO;
-            if (p044_sfLock(f, 1, NULL) == 0) {
-                uint8_t *b = (uint8_t *)p044_sfBase(f);
-                if (b) { memcpy(snapA, b, sizeof(snapA)); gotA = YES; }
-                p044_sfUnlock(f, 1, NULL);
-            }
-            P044_RELEASE(f);
-            if (!gotA) {
-                [out appendFormat:@"  [v56] stillness sid=%u size=%zu: pre snapshot FAILED — skipped\n",
-                    sid, sz];
-                continue;
-            }
-            [NSThread sleepForTimeInterval:1.2];
-            f = p044_sfLookup(sid);
-            if (!f) continue;
-            uint32_t ucB = p044_sfUseCount ? p044_sfUseCount(f) : 0;
-            if (p044_sfLock(f, 1, NULL) == 0) {
-                uint8_t *b = (uint8_t *)p044_sfBase(f);
-                if (b) { memcpy(snapB, b, sizeof(snapB)); gotB = YES; }
-                p044_sfUnlock(f, 1, NULL);
-            }
-            P044_RELEASE(f);
-            BOOL still = gotB && memcmp(snapA, snapB, sizeof(snapA)) == 0;
-            [out appendFormat:@"  [v56] stillness sid=%u size=%zu %s (useCount %u→%u)\n",
-                sid, sz, still ? "STABLE — target picked" : "moving — skipped",
-                ucA, ucB];
-            if (still) {
-                g_foreignOutSid = sid;
-                g_foreignUsePre = ucB;
-                memcpy(g_foreignSnap, snapB, sizeof(g_foreignSnap));
-                g_foreignSnapValid = 1;
-            }
-        }
+        for (size_t k = 0; k < nFirst && g_foreignOutSid == 0; k++)
+            p044_check_target(forFirst[k], NO, out);
         if (g_foreignOutSid) {
-            [out appendFormat:@"  [v56] OUT-SID TARGET=%u useCount=%u "
-                              @"snap0=%02x%02x%02x%02x %02x%02x%02x%02x (stillness-checked)\n",
+            [out appendFormat:@"  [v78] OUT-SID TARGET=%u useCount=%u kind=%@\n",
                 g_foreignOutSid, g_foreignUsePre,
-                g_foreignSnap[0], g_foreignSnap[1], g_foreignSnap[2], g_foreignSnap[3],
-                g_foreignSnap[4], g_foreignSnap[5], g_foreignSnap[6], g_foreignSnap[7]];
-        } else if (nFirst > 0) {
-            [out appendString:@"  [v56] no still foreign candidate across 1.2 s re-diff — "
-                              @"all movers (own CoreML/Siri staging); lane NOT armed this tap\n"];
+                g_targetKind == 1 ? @"guest-proven (magic tile present)"
+                                  : @"foreign (present before this process, in use, non-zero, stable)"];
+        } else if (nFirst > 0 || p044TargetSidOverride) {
+            [out appendString:@"  [v78] no target passed the gate — lane NOT armed this tap\n"];
         }
         /* v64: in the guest ANE-hold tap the OUTPUT surface must be OUR OWN
            so cleanup can hold it — the request OUTPUT must NOT bind to a
@@ -3465,11 +3594,9 @@ static int p044_neon_rpc_alive(void)
             g_foreignSnapValid = 0;
         }
         if (foreignHits > 0) {
-            [out appendString:@"  *** FOREIGN SURFACES RESOLVE BY ID. v56 re-read (note 126): "
-                              @"the band is most likely OUR OWN CoreML staging surfaces — "
-                              @"lookup is probably task-scoped, NOT cross-process proof. "
-                              @"The request's OUTPUT binds to the stillness-checked target "
-                              @"(size 0x4000 = A's expected output size). ***\n"];
+            [out appendString:@"  *** Surfaces this probe did not create resolve by id. That alone "
+                              "is not cross-process proof (v56): the class line above says how many "
+                              "existed before this process started. ***\n"];
             [out appendString:@"  first foreign sids:"];
             for (size_t k = 0; k < nFirst; k++) [out appendFormat:@" %u", forFirst[k]];
             [out appendString:@"\n"];
@@ -4198,4 +4325,24 @@ static int p044_neon_rpc_alive(void)
     return out;
 }
 
+
+/* v78: call this first thing in the app's init(). One read-only lookup per
+   id, each released immediately; stores size/format/geometry so a later
+   lookup can tell "same surface" from "id handed to a new surface". */
++ (void)birthCensus {
+    if (g_birthDone) return;
+    g_birthDone = 1;
+    if (!p044_sfLookup)
+        dlopen("/System/Library/Frameworks/IOSurface.framework/IOSurface", RTLD_LAZY);
+    if (!p044_sfLookup)  p044_sfLookup  = (p044_sf_lookup_t)dlsym(RTLD_DEFAULT, "IOSurfaceLookup");
+    if (!p044_sfGetID)   p044_sfGetID   = (p044_sf_getid_t)dlsym(RTLD_DEFAULT, "IOSurfaceGetID");
+    if (!p044_sfAllocSz) p044_sfAllocSz = (p044_sf_allocsz_t)dlsym(RTLD_DEFAULT, "IOSurfaceGetAllocSize");
+    if (!p044_sfLookup) return;
+    for (uint32_t sid = 1; sid <= P044_SID_MAX; sid++) {
+        CFTypeRef f = p044_sfLookup(sid);
+        if (!f) continue;
+        if (!p044_sfGetID || p044_sfGetID(f) == sid) p044_sid_desc_of(f, &g_birth[sid]);
+        P044_RELEASE(f);
+    }
+}
 @end
