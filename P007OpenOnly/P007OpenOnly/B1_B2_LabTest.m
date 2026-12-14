@@ -648,6 +648,20 @@ static int isHeapPtr(void *p) {
         [self lg:@"=== verdict: 2be NoResources ==="];
     else
         [self lg:@"=== verdict: sel=%u smoke kr=0x%x ===", A14_23F77_IOGPU_SUBMIT_SEL, kr];
+
+    /* v8b: the delayed-crash law. On-device evidence (b1p3, 20:19): the
+       submit returns OK, the verdict logs, and the process dies SECONDS
+       later (the GPU processing the command over the stale UAT / the
+       completion path). The spray + stale state die with the process, so
+       a relaunch phase 4 can only ever say "no spray". Therefore: inline
+       the phase-4 scan HERE, inside the same tap, before the delayed
+       death can eat the measurement. */
+    if (kr == KERN_SUCCESS) {
+        [self lg:@"[v8b] inlining the phase-4 scan immediately (delayed-crash law)"];
+        NSString *p4 = [self phase4_verifyReclaim];
+        [self lg:@"%@",
+          p4.length > 2000 ? [[p4 substringToIndex:2000] stringByAppendingString:@" …[truncated]"] : p4];
+    }
     return [self endLog];
 }
 
