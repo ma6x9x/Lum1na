@@ -6,4 +6,7 @@
 
 @interface P194ZombieHunt : NSObject
 + (NSString *)tap;
+/// v2.5: called first in app init — if argv has --p194-guest this runs the
+/// child-guest churn loop and _exit()s before any UI (SpawnAttrsProbe pattern).
++ (void)runChildIfNeeded;
 @end
