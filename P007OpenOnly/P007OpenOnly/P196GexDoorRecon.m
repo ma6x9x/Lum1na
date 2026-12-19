@@ -33,10 +33,14 @@
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
 #import <fcntl.h>
+#import <string.h>
 #import <objc/runtime.h>
+#import <bootstrap.h>
+#import <mach/mach.h>
 #import <unistd.h>
+extern mach_port_t bootstrap_port;
 
-#define P196_BUILD @"p196-gex-doorrecon-v1"
+#define P196_BUILD @"p196-gex-doorrecon-v2-bootstrap"
 #define P196_SERVICE @"com.apple.generativeexperiences.externaltextcomposition"
 
 static const char *p196_frameworks[] = {
@@ -143,25 +147,38 @@ static BOOL p196_f2_selector(NSString *sel) {
     L([NSString stringWithFormat:@"A: frameworks loaded=%d/4  xpc-protocols=%d  required-methods=%d  F2-candidates=%d",
        loaded, nProto, nMethods, nF2]);
 
-    /* ---- B: liveness on the door ---- */
-    L(@"--- B: door liveness (the census one-sided law) ---");
+    /* ---- B: liveness on the door ----
+       v2: NSXPCConnection's initWithMachServiceName:options: is marked
+       unavailable on the iOS SDK, so liveness uses the census oracle's own
+       mechanism: bootstrap_look_up on the bootstrap port. FOUND (kr=0 with a
+       live send right) is one-sided proof of reachability — identical
+       semantics to the p181 door census. */
+    L(@"--- B: door liveness via bootstrap_look_up (the census one-sided law) ---");
     {
-        __block volatile int interrupted = 0, invalidated = 0;
-        NSXPCConnection *c = [[NSXPCConnection alloc]
-            initWithMachServiceName:P196_SERVICE options:0];
-        c.invalidationHandler = ^{ invalidated = 1; };
-        c.interruptionHandler = ^{ interrupted = 1; };
-        [c resume];
-        for (int i = 0; i < 30; i++) {
-            if (interrupted || invalidated) break;
-            usleep(100000);
+        kern_return_t (*pBoot)(mach_port_t, name_t, mach_port_t *) =
+            (kern_return_t (*)(mach_port_t, name_t, mach_port_t *))dlsym(RTLD_DEFAULT, "bootstrap_look_up");
+        if (!pBoot) {
+            L(@"  bootstrap_look_up dlsym FAILED");
+        } else {
+            mach_port_t mp = MACH_PORT_NULL;
+            name_t svcName;
+            strncpy(svcName, P196_SERVICE UTF8String, sizeof(svcName) - 1);
+            svcName[sizeof(svcName) - 1] = 0;
+            kern_return_t bkr = pBoot(bootstrap_port, svcName, &mp);
+            int sendRight = 0;
+            if (bkr == 0 && mp != MACH_PORT_NULL) {
+                mach_port_type_t pt = 0;
+                if (mach_port_type(mach_task_self(), mp, &pt) == KERN_SUCCESS)
+                    sendRight = (pt & MACH_PORT_TYPE_SEND) ? 1 : 0;
+            }
+            L([NSString stringWithFormat:@"  %@: bootstrap kr=0x%x send-right=%d -> %@",
+               P196_SERVICE, bkr, sendRight,
+               (bkr == 0 && sendRight) ? @"LIVE (registered, live send right — the door is vended to this app)"
+               : bkr == 1100 ? @"BOOTSTRAP_UNKNOWN_SERVICE (not registered / sandbox-denied — one-sided)"
+               : bkr == 1102 ? @"BOOTSTRAP_NOT_PRIVILEGED (vended but gated)"
+               : @"LOOKUP FAILED (record the kr)"]);
+            if (mp != MACH_PORT_NULL) mach_port_deallocate(mach_task_self(), mp);
         }
-        L([NSString stringWithFormat:@"  %@ after 3 s: %@", P196_SERVICE,
-           invalidated ? @"INVALIDATED (not registered / not running — one-sided)"
-           : interrupted ? @"INTERRUPTED (died after connect — daemon-side watch)"
-           : @"LIVE (no interruption/invalidation — the door answered the handshake)"]);
-        c.invalidationHandler = nil;
-        [c invalidate];
     }
 
     /* ---- verdict ---- */
