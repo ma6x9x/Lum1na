@@ -35,10 +35,12 @@
 #import <fcntl.h>
 #import <string.h>
 #import <objc/runtime.h>
-#import <bootstrap.h>
+#import <mach/bootstrap.h>
 #import <mach/mach.h>
 #import <unistd.h>
-extern mach_port_t bootstrap_port;
+/* bootstrap.h is not in the iOS SDK — declare it ourselves (servers/bootstrap.h shape) */
+typedef char p196_name_t[128];
+extern kern_return_t bootstrap_look_up(mach_port_t, p196_name_t, mach_port_t *);
 
 #define P196_BUILD @"p196-gex-doorrecon-v2-bootstrap"
 #define P196_SERVICE @"com.apple.generativeexperiences.externaltextcomposition"
@@ -155,13 +157,13 @@ static BOOL p196_f2_selector(NSString *sel) {
        semantics to the p181 door census. */
     L(@"--- B: door liveness via bootstrap_look_up (the census one-sided law) ---");
     {
-        kern_return_t (*pBoot)(mach_port_t, name_t, mach_port_t *) =
-            (kern_return_t (*)(mach_port_t, name_t, mach_port_t *))dlsym(RTLD_DEFAULT, "bootstrap_look_up");
+        kern_return_t (*pBoot)(mach_port_t, p196_name_t, mach_port_t *) =
+            (kern_return_t (*)(mach_port_t, p196_name_t, mach_port_t *))dlsym(RTLD_DEFAULT, "bootstrap_look_up");
         if (!pBoot) {
             L(@"  bootstrap_look_up dlsym FAILED");
         } else {
             mach_port_t mp = MACH_PORT_NULL;
-            name_t svcName;
+            p196_name_t svcName;
             strncpy(svcName, [P196_SERVICE UTF8String], sizeof(svcName) - 1);
             svcName[sizeof(svcName) - 1] = 0;
             kern_return_t bkr = pBoot(bootstrap_port, svcName, &mp);
