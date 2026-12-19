@@ -328,6 +328,14 @@ static BOOL p196_f2_selector(NSString *sel) {
             @"/usr/lib/libnetwork.dylib",
             @"/usr/lib/libnetquality.dylib",
             @"/usr/lib/libipconfig.dylib",
+            /* 24C65 (iPhone 17) additions — the on-device compilation stack
+               (LLVM: the likely engine behind ANECCompile / the E5 model
+               compile lane, our p044 territory) + the pcre2 regex engine */
+            @"/usr/lib/libLLVM.dylib",
+            @"/usr/lib/libllvm-flatbuffers.dylib",
+            @"/usr/lib/libllvm-lmdb.dylib",
+            @"/usr/lib/libpcre2-8.dylib",
+            @"/usr/lib/libpcre2-posix.dylib",
         ];
         NSFileManager *fm = [NSFileManager defaultManager];
         for (NSString *src in bins) {
