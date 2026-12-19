@@ -43,7 +43,7 @@
 typedef char p196_name_t[128];
 extern kern_return_t bootstrap_look_up(mach_port_t, p196_name_t, mach_port_t *);
 
-#define P196_BUILD @"p196-gex-doorrecon-v4-fullsel"
+#define P196_BUILD @"p196-gex-doorrecon-v5-libpaths"
 #define P196_SERVICE @"com.apple.generativeexperiences.externaltextcomposition"
 
 static const char *p196_frameworks[] = {
@@ -325,17 +325,17 @@ static BOOL p196_f2_selector(NSString *sel) {
             @"/usr/lib/libCoreLSKD.dylib",
             @"/usr/lib/libCoreKE.dylib",
             @"/usr/lib/libRPAC.dylib",
-            @"/usr/lib/libnetwork.dylib",
-            @"/usr/lib/libnetquality.dylib",
-            @"/usr/lib/libipconfig.dylib",
+            @"/usr/lib/system/libnetwork.dylib",
+            @"/usr/lib/system/libnetquality.dylib",
+            @"/usr/lib/system/libipconfig.dylib",
             /* 24C65 (iPhone 17) additions — the on-device compilation stack
                (LLVM: the likely engine behind ANECCompile / the E5 model
                compile lane, our p044 territory) + the pcre2 regex engine */
-            @"/usr/lib/libLLVM.dylib",
-            @"/usr/lib/libllvm-flatbuffers.dylib",
-            @"/usr/lib/libllvm-lmdb.dylib",
-            @"/usr/lib/libpcre2-8.dylib",
-            @"/usr/lib/libpcre2-posix.dylib",
+            @"/usr/lib/system/libLLVM.dylib",
+            @"/usr/lib/system/libllvm-flatbuffers.dylib",
+            @"/usr/lib/system/libllvm-lmdb.dylib",
+            @"/usr/lib/system/libpcre2-8.dylib",
+            @"/usr/lib/system/libpcre2-posix.dylib",
         ];
         NSFileManager *fm = [NSFileManager defaultManager];
         for (NSString *src in bins) {

@@ -45,11 +45,11 @@
 #import <time.h>
 #import <unistd.h>
 
-#define P197_BUILD   @"p197-nq-rebind-v2-sidfill"
+#define P197_BUILD @"p197-nq-rebind-v3-telecap"
 #define P197_SECONDS 12
 #define P197_RACERS  4
 #define P197_NQ_BATCH 8
-#define P197_NQ_MAX   400
+#define P197_NQ_MAX   300   /* v3: hard cap — unbounded NQ creation was the v2 crash suspect */
 
 typedef mach_port_t io_service_t;
 typedef mach_port_t io_connect_t;
@@ -82,6 +82,7 @@ typedef io_service_t (*p197_getsvc_t)(mach_port_t, CFDictionaryRef);
 typedef kern_return_t (*p197_objrel_t)(io_service_t);
 typedef kern_return_t (*p197_ioclose_t)(io_connect_t);
 
+static int g_p197_lfd = -1;   /* v3: R3 telemetry writes straight to the log fd */
 static p197_cr_t    p197_sfCreate;
 static p197_gi_t    p197_sfGetID;
 static p197_lk_t    p197_sfLookup;
@@ -110,7 +111,8 @@ struct p197_shared {
     atomic_int nqCount;
     uint64_t nqMaps[64];
     atomic_ullong nqSeq;
-    io_connect_t nqUc;   /* v2: R3's persistent connection, closed by the tap */
+    atomic_ullong nqFail;   /* v3: R3 telemetry */
+    io_connect_t nqUc;     /* v2: R3's persistent connection, closed by the tap */
 };
 
 static CFDictionaryRef p197_dict(void) {
@@ -195,12 +197,13 @@ static void *p197_r3(void *u) {
     p197_objrel(svc);
     s->nqUc = uc;
     uint64_t seq = 0;
-    while (!atomic_load(&s->stop)) {
+    while (!atomic_load(&s->stop) && seq < P197_NQ_MAX) {
         uint64_t in[2] = { 0x1fd, 0x1c };
         struct { uint64_t mem; uint32_t id; uint32_t pad; } out;
         size_t osz = sizeof out;
         memset(&out, 0, sizeof out);
         if (p197_call(uc, P197_SEL_NQ_CREATE, in, 2, NULL, 0, NULL, NULL, &out, &osz) != 0 || !out.mem) {
+            atomic_fetch_add(&s->nqFail, 1);
             usleep(2000);
             continue;
         }
@@ -213,6 +216,15 @@ static void *p197_r3(void *u) {
         int base = atomic_load(&s->nqCount);
         if (base + 1 <= 64) { s->nqMaps[base] = out.mem; atomic_store(&s->nqCount, base + 1); }
         if ((seq & 0x1f) == 0) atomic_store(&s->nqCount, 0);  /* ring: keep the freshest 32 */
+        /* v3 telemetry: if the process dies mid-race again, the on-disk log
+           now shows exactly how far R3 got (nq made / failed) at 128-step
+           granularity — the v2 crashes had zero post-arm telemetry. */
+        if ((seq & 0x7f) == 0) {
+NSString *tl = [NSString stringWithFormat:@"  [r3] nq made=%llu fail=%llu\n",
+                (unsigned long long)seq, (unsigned long long)atomic_load(&s->nqFail)];
+            const char *c = tl.UTF8String;
+            write(g_p197_lfd, c, strlen(c));
+        }
     }
     return NULL;
 }
@@ -225,6 +237,7 @@ static void *p197_r3(void *u) {
         NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *logPath = [docs stringByAppendingPathComponent:@"p197_nq_log.txt"];
     int lfd = open(logPath.UTF8String, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    g_p197_lfd = lfd;
     void (^L)(NSString *) = ^(NSString *s) {
         [log appendString:s]; [log appendString:@"\n"];
         if (lfd >= 0) { const char *c = s.UTF8String; write(lfd, c, strlen(c)); write(lfd, "\n", 1); fcntl(lfd, F_FULLFSYNC); }
