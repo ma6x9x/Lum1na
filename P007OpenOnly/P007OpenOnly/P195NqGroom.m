@@ -42,6 +42,8 @@
 
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
+#import <mach/mach.h>
+#import <mach/mach_init.h>
 #import <fcntl.h>
 #import <unistd.h>
 
