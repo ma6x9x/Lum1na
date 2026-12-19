@@ -318,6 +318,7 @@ static BOOL p196_f2_selector(NSString *sel) {
             @"/System/Library/PrivateFrameworks/iTunesStore.framework/Support/itunesstored",
             @"/System/Library/PrivateFrameworks/TCC.framework/Support/tccd",
             @"/System/Library/PrivateFrameworks/FileIndexerDaemon.framework/Support/fileindexerd",
+            @"/usr/lib/dyld",   /* the dynamic linker itself — the PAC/trust-cache audit + bootstrap-RE target */
         ];
         NSFileManager *fm = [NSFileManager defaultManager];
         for (NSString *src in bins) {
