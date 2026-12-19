@@ -58,7 +58,7 @@
 #import <unistd.h>
 extern char **environ;
 
-#define P194_BUILD   @"p194-zombiehunt-v8-tracerlabels"
+#define P194_BUILD   @"p194-zombiehunt-v9-zerolabel"
 #define P194_ATTEMPTS 3
 #define P194_SECONDS  10
 #define P194_RACERS    4
@@ -379,6 +379,7 @@ static pid_t p194_spawn_guest(void) {
             for (int k = 0; k < 8; k++)
                 L([NSString stringWithFormat:@"    +0x%02x 0x%016llx%@", k * 8,
                    (unsigned long long)foreignDump[k],
+                   foreignDump[k] == 0 ? @"   <-- zero (fill gap / fresh page — the benign artifact)" :
                    p194_band(foreignDump[k]) ? @"   <-- kernel-band" :
                    (foreignDump[k] == P194_MARKER) ? @"   <-- OUR OWN leftover marker" :
                    ((foreignDump[k] >> 48) == 0xc193) ? @"   <-- p193-family TRACER (previous tap, same task)" :
