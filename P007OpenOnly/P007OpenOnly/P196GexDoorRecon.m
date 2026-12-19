@@ -319,6 +319,15 @@ static BOOL p196_f2_selector(NSString *sel) {
             @"/System/Library/PrivateFrameworks/TCC.framework/Support/tccd",
             @"/System/Library/PrivateFrameworks/FileIndexerDaemon.framework/Support/fileindexerd",
             @"/usr/lib/dyld",   /* the dynamic linker itself — the PAC/trust-cache audit + bootstrap-RE target */
+            /* /usr/lib standalone dylibs (in-app readable+copyable, user-verified):
+               FairPlay, keybag, the newer security libs, and the nw_* stack */
+            @"/usr/lib/libCoreFP.dylib",
+            @"/usr/lib/libCoreLSKD.dylib",
+            @"/usr/lib/libCoreKE.dylib",
+            @"/usr/lib/libRPAC.dylib",
+            @"/usr/lib/libnetwork.dylib",
+            @"/usr/lib/libnetquality.dylib",
+            @"/usr/lib/libipconfig.dylib",
         ];
         NSFileManager *fm = [NSFileManager defaultManager];
         for (NSString *src in bins) {
