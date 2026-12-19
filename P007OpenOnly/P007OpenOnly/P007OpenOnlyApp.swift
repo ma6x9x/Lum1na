@@ -16,6 +16,9 @@ struct P007OpenOnlyApp: App {
     @StateObject private var l10n = L10n.shared
 
     init() {
+        // v2.5: the p194 child GUEST mode (--p194-guest argv) — must run before
+        // anything else so the spawned child stays lean; it _exit()s before UI.
+        P194ZombieHunt.runChildIfNeeded()
         // v78: record which IOSurface ids exist before any probe runs (p044 target attribution)
         P044AksKaslrReach.birthCensus()
         // 28951 child mode: runs tests and _exit()s before any UI if argv has --sb-child
