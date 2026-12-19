@@ -58,7 +58,7 @@
 #import <unistd.h>
 extern char **environ;
 
-#define P194_BUILD   @"p194-zombiehunt-v6-dumpallcaptures"
+#define P194_BUILD   @"p194-zombiehunt-v7-qosbalance"
 #define P194_ATTEMPTS 3
 #define P194_SECONDS  10
 #define P194_RACERS    4
@@ -330,13 +330,18 @@ static pid_t p194_spawn_guest(void) {
         L([NSString stringWithFormat:@"--- S1 attempt %d/%d: threaded race, %d s ---",
            att + 1, P194_ATTEMPTS, P194_SECONDS]);
         pthread_t t1[P194_RACERS], t2, t3;
-        for (int i = 0; i < P194_RACERS; i++) pthread_create(&t1[i], NULL, p194_r1, sh);
-        pthread_create(&t2, NULL, p194_r2, sh);
+        pthread_attr_t ra, ca;
+        pthread_attr_init(&ra);
+        pthread_attr_set_qos_class_np(&ra, QOS_CLASS_UTILITY, 0);        /* racers demoted */
+        pthread_attr_init(&ca);
+        pthread_attr_set_qos_class_np(&ca, QOS_CLASS_USER_INITIATED, 0); /* churn promoted */
+        for (int i = 0; i < P194_RACERS; i++) pthread_create(&t1[i], &ra, p194_r1, sh);
+        pthread_create(&t2, &ca, p194_r2, sh);
         /* v4 tenant-bias: a second churn thread narrows the decommitted-page
            gap (the 12:49:06 receipt: the racer read a page the kernel had
            taken back but no tenant had re-taken yet — dense create/free
            turnover biases reads onto LIVE tenant pages instead). */
-        pthread_create(&t3, NULL, p194_r2, sh);
+        pthread_create(&t3, &ca, p194_r2, sh);
         time_t deadline = time(NULL) + P194_SECONDS;
         while (time(NULL) < deadline && !atomic_load(&sh->stop)) usleep(20000);
         atomic_store(&sh->stop, true);
