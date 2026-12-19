@@ -44,6 +44,7 @@
 #import <dlfcn.h>
 #import <fcntl.h>
 #import <mach/mach.h>
+#import <mach-o/dyld.h>
 #import <pthread.h>
 #import <signal.h>
 #import <setjmp.h>
