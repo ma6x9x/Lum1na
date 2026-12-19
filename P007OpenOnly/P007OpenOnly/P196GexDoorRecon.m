@@ -162,7 +162,7 @@ static BOOL p196_f2_selector(NSString *sel) {
         } else {
             mach_port_t mp = MACH_PORT_NULL;
             name_t svcName;
-            strncpy(svcName, P196_SERVICE UTF8String, sizeof(svcName) - 1);
+            strncpy(svcName, [P196_SERVICE UTF8String], sizeof(svcName) - 1);
             svcName[sizeof(svcName) - 1] = 0;
             kern_return_t bkr = pBoot(bootstrap_port, svcName, &mp);
             int sendRight = 0;
