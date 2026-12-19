@@ -180,8 +180,17 @@ static void p169_disk_log(NSString *out) {
         (size_t)good.length, (unsigned)kr,
         (unsigned long long)scalOut[0], scalOutN,
         (unsigned long long)out ? *(unsigned long long *)out : 0ull];
-    [o appendString:@"      (kr=0 + nonzero result qword = RAW CHANNEL LIVE — the\n"
-                     "       parser accepted app bytes the framework never built)\n"];
+    if (kr == 0 && out && *(unsigned long long *)out != 0ull) {
+        [o appendString:@"      (kr=0 + nonzero result qword = RAW CHANNEL LIVE — the\n"
+                         "       parser accepted app bytes the framework never built)\n"];
+    } else {
+        /* v2 log fix: the 12/13+12/19 taps printed 'RAW CHANNEL LIVE' even
+           when kr=0xe00002c2 (refused) with zero out — stale unconditional
+           label. Now conditional so a refused channel says refused. */
+        [o appendFormat:@"      (kr=%#x + out=%016llx = channel REFUSED — the raw\n"
+                         "       stream did not reach the parser this call)\n",
+            (unsigned)kr, (unsigned long long)out ? *(unsigned long long *)out : 0ull];
+    }
     free(gbuf);
 
     /* S-B: malformed type-id (ARM-GATED) */
