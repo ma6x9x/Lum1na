@@ -58,7 +58,7 @@
 #import <unistd.h>
 extern char **environ;
 
-#define P194_BUILD   @"p194-zombiehunt-v5-basecompare"
+#define P194_BUILD   @"p194-zombiehunt-v6-dumpallcaptures"
 #define P194_ATTEMPTS 3
 #define P194_SECONDS  10
 #define P194_RACERS    4
@@ -369,7 +369,13 @@ static pid_t p194_spawn_guest(void) {
             CFRelease(f2);
         }
         if (live && b2 == fb) {
-            L(@"  discriminated: SAME-OBJECT RECYCLE (fresh base == captured base) — benign, attempt continues");
+            L(@"  discriminated: SAME-OBJECT RECYCLE (fresh base == captured base)");
+            L(@"  v6: the stable divergent content at capture (what was actually in the page):");
+            for (int k = 0; k < 8; k++)
+                L([NSString stringWithFormat:@"    +0x%02x 0x%016llx%@", k * 8,
+                   (unsigned long long)foreignDump[k],
+                   p194_band(foreignDump[k]) ? @"   <-- kernel-band" :
+                   (foreignDump[k] == P194_MARKER) ? @"   <-- OUR OWN leftover marker" : @""]);
             CFRelease(f);
             continue;
         }
