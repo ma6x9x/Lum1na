@@ -43,7 +43,7 @@
 typedef char p196_name_t[128];
 extern kern_return_t bootstrap_look_up(mach_port_t, p196_name_t, mach_port_t *);
 
-#define P196_BUILD @"p196-gex-doorrecon-v7-gpuc"
+#define P196_BUILD @"p196-gex-doorrecon-v8-ownproto"
 #define P196_SERVICE @"com.apple.generativeexperiences.externaltextcomposition"
 
 static const char *p196_frameworks[] = {
@@ -214,16 +214,16 @@ static BOOL p196_f2_selector(NSString *sel) {
     {
         /* candidate services: externaltextcomposition is census-LIVE; the
            sibling Server classes imply sibling mach endpoints — probe them. */
-        /* v6: REAL sibling names from the RE (out/rc/GEXD_ANALYSIS.md) —
+        /* v8: only reachable endpoints (census-settled (out/rc/GEXD_ANALYSIS.md) —
            the 4097 'helper' errors were a PROTOCOL MISMATCH: the retrieval
            methods belong to the RETRIEVER endpoint, not externaltextcomposition.
            The RE found NO entitlement/audit-token gate in the retrieval path. */
         NSArray *svcNames = @[
-            @"com.apple.generativeexperiences.retriever",
+            /* v8: only externaltextcomposition is app-reachable from the GEX
+               family (census: all siblings kr=1100). modelmanager is a SECOND
+               reachable root door (modelmanager.inference gates). */
             @"com.apple.generativeexperiences.externaltextcomposition",
-            @"com.apple.generativeexperiences.summarization",
-            @"com.apple.generativeexperiences.generativeexperiencessession",
-            @"com.apple.generativeexperiences.availabilityService",
+            @"com.apple.modelmanager",
         ];
         kern_return_t (*pBoot)(mach_port_t, p196_name_t, mach_port_t *) =
             (kern_return_t (*)(mach_port_t, p196_name_t, mach_port_t *))dlsym(RTLD_DEFAULT, "bootstrap_look_up");
@@ -244,11 +244,12 @@ static BOOL p196_f2_selector(NSString *sel) {
                doesNotRecognizeSelector: 'emailAddressLookupWithEmail:' is
                missing its 'with:' reply-handler part) + reply-block arity:
                1 for deviceOwnerNameWith:, 2 for the with: handlers. */
+            /* v8: call the REACHABLE endpoint's OWN protocol — the census proved
+               the retriever/credential endpoints are mach-lookup-gated (kr=1100). */
             NSArray *reads = @[
-                @[ @"GenerativeModels.SystemRetrievalXPCProtocol", @"deviceOwnerNameWith:", @1 ],
-                @[ @"GenerativeModels.SystemRetrievalXPCProtocol", @"emailAddressLookupWithEmail:with:", @2 ],
-                @[ @"GenerativeModels.SystemRetrievalXPCProtocol", @"phoneNumberLookupWithPhone:with:", @2 ],
-                @[ @"GenerativeModelsFoundation.ExternalPartnerCredentialStorageXPCServiceProtocol", @"readDataWithRequestData:with:", @2 ],
+                @[ @"ExternalTextCompositionXPCProtocol", @"requestShortFormSmartRepliesWithInputContextHistory:documentType:options:with:", @4 ],
+                @[ @"TextCompositionXPCProtocol", @"prewarmSmartRepliesWithDocumentType:", @2 ],
+                @[ @"SummarizationXPCProtocol", @"performSummarizationRequest:with:", @2 ],
             ];
             for (NSArray *rd in reads) {
                 NSString *protoName = rd[0], *selName = rd[1];
@@ -275,7 +276,19 @@ static BOOL p196_f2_selector(NSString *sel) {
                          [selName hasPrefix:@"readData"] ? [NSDictionary dictionary] : nil;
                 L([NSString stringWithFormat:@"    CALL %@.%@ (arg=%@)", protoName, selName,
                    arg == nil ? @"nil" : [arg description]]);
-                if (arity == 1) {
+                if (arity >= 3) {
+                    /* the smart replies call: inputContextHistory + documentType +
+                       options + reply block */
+                    void (^blk4)(id, id) = ^(id r, id e) {
+                        [replyLog appendFormat:@"%@%@", r ? [@"REPLY: " stringByAppendingString:[r description]] : @"(no payload)",
+                          e ? [NSString stringWithFormat:@"  (err %@)", e] : @""];
+                        replied = 1;
+                    };
+                    void (*send4)(id, SEL, id, id, id, void (^)(id, id)) =
+                        (void (*)(id, SEL, id, id, id, void (^)(id, id)))objc_msgSend;
+                    send4(proxy, NSSelectorFromString(selName),
+                          [NSDictionary dictionary], @"", nil, blk4);
+                } else if (arity == 1) {
                     void (^blk)(id) = ^(id r) {
                         [replyLog appendFormat:@"REPLY: %@", r ? [r description] : @"(nil)"];
                         replied = 1;
