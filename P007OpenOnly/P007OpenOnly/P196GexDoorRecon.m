@@ -350,6 +350,7 @@ static BOOL p196_f2_selector(NSString *sel) {
             NSString *dst = [docs stringByAppendingPathComponent:
                 [NSString stringWithFormat:@"bin_%@.bin", src.lastPathComponent]];
             NSError *cerr = nil;
+            [fm removeItemAtPath:dst error:nil];   /* overwrite */
             if ([fm copyItemAtPath:src toPath:dst error:&cerr])
                 L([NSString stringWithFormat:@"  %@ -> Documents/bin_%@.bin (%@ bytes) — afcclient-pullable",
                    src.lastPathComponent, src.lastPathComponent, att[@"NSFileSize"]]);
