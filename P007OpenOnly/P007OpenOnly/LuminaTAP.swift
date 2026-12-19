@@ -167,6 +167,7 @@ enum LuminaTAP {
         case "p194":        result = P194ZombieHunt.tap()
         case "p195":        result = P195NqGroom.tap()
         case "p196":        result = P196GexDoorRecon.tap()
+        case "p197":        result = P197NqRebindRace.tap()
         case "p187":        result = P187TargetHolder.tap()
         case "p186":        result = P186AutoAimFire.tap()
         case "p185":        result = P185SidRegistryCensus.tap()

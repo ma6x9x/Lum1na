@@ -193,6 +193,7 @@
 #import "P194ZombieHunt.h"
 #import "P195NqGroom.h"
 #import "P196GexDoorRecon.h"
+#import "P197NqRebindRace.h"
 #import "KRWChainT8Controller.h"
 #import "P162IOHIDReach.h"
 #import "SandboxRead.h"
