@@ -58,7 +58,7 @@
 
 /* v3 (2026-12-13): the address map BEFORE the second put, the SELF reclaim
    mode, and the honest flow verdict. */
-#define T8_BUILD @"t8-necp-reclaim-v4-witness"   /* v4: the witness map (the
+#define T8_BUILD @"t8-necp-reclaim-v5-selfbudget"   /* v4: the witness map (the
    receipt: the armed race HIT + 512/512 flows + SURVIVED — but the
    silent-corruption receipt was discarded with the fd close). */
 
@@ -176,10 +176,11 @@ static int t8_kq_entries(int kq, uint64_t *out, int max) {
    reference count goes 1 -> 0 while the entry stays queued; the entry then
    underflow-panics when it completes, is cancelled, or when the process
    exits. Leave the app in the foreground and REBOOT after reading the log. */
-#define T8_SELF_N 48
+#define T8_SELF_N 12   /* v5: Darwin per-process aio in-flight limit is ~16; 48 could never stage */
 static struct aiocb t8_self_cb[T8_SELF_N];
 static int t8_self_kq = -1, t8_self_prfd = -1, t8_self_pwfd = -1;
 static int t8_self_n = 0;
+static int t8_self_errno = 0;   /* v5: why staging stopped (0 = never attempted/ok) */
 static volatile int t8_self_mode = 0;
 
 static void t8_fire_self(void) {
@@ -199,7 +200,8 @@ static void t8_fire_self(void) {
         cb->aio_sigevent.sigev_notify = SIGEV_KEVENT;
         cb->aio_sigevent.sigev_signo = t8_self_kq;
         cb->aio_sigevent.sigev_value.sival_ptr = cb;
-        if (t8_aio_read(cb) != 0) break;
+        int arc = t8_aio_read(cb);
+        if (arc != 0) { t8_self_errno = errno; break; }   /* v5: was silent */
         t8_self_n++;
     }
 }
@@ -314,13 +316,14 @@ static void *t8_closer(void *arg) {
        observations = deterministic self-recycle; MOVED = the neighborhood
        went to churn. Logged pre-race so the post-race re-run (STEP5c) has
        the reference. */
-    uint64_t wpre[3] = {0, 0, 0};
-    for (int wi = 0; wi < 3; wi++) {
-        wpre[wi] = [P063AioKqueueLeak witnessEntryKptr];
-        t8_log("STEP1 witness[%d] entry=0x%llx %s", wi,
-               (unsigned long long)wpre[wi],
-               wpre[wi] == 0 ? "(zero)" :
-               wpre[wi] == e1 ? "(= E1 — the slot self-recycles)" :
+    /* v5: ONE map call, not three — every oracle call spends per-process aio
+       budget, and the 12/17 v4 run showed 0/0/0 right after a good E1 (the
+       witness channel needs its requests reaped before it works again). */
+    {
+        uint64_t w0 = [P063AioKqueueLeak witnessEntryKptr];
+        t8_log("STEP1 witness[0] entry=0x%llx %s", (unsigned long long)w0,
+               w0 == 0 ? "(zero — witness channel unavailable, aio budget)" :
+               w0 == e1 ? "(= E1 — the slot self-recycles)" :
                "(moved — the zone is churning)");
     }
 
@@ -543,6 +546,11 @@ static void *t8_closer(void *arg) {
                "victim address is unknown this run");
     t8_log("STEP5b self mode=%s self entries pending=%d",
            t8_self_mode ? "ON" : "off", t8_self_n);
+    if (t8_self_mode && t8_self_n == 0)
+        t8_log("STEP5b self staging FAILED at entry 0: aio_read errno=%d "
+               "(the per-process aio in-flight budget was already spent — v5 "
+               "caps T8_SELF_N at 12 and spends less before this point)",
+               t8_self_errno);
     /* v4: when the racer's knote is invisible (nv=0) the deltas still mean
        something against the SAME-BOOT anchor E1. */
     uint64_t anchor5b = victim ? victim : e1;
@@ -573,7 +581,7 @@ static void *t8_closer(void *arg) {
     uint64_t wpost2 = [P063AioKqueueLeak witnessEntryKptr];
     {
         const char *wverdict =
-            (wpost1 == 0 || wpost2 == 0) ? "WITNESS DEAD post-race" :
+            (wpost1 == 0 || wpost2 == 0) ? "WITNESS UNAVAILABLE post-race (aio budget — NOT evidence of dead)" :
             (wpost1 == wpost2 && wpost1 == e1) ? "SAME — the slot self-recycled into the aio family" :
             (wpost1 == wpost2) ? "MOVED-CONSISTENT — a non-aio claimant holds the old neighborhood" :
             "MOVED-UNSTABLE — the zone churned post-race";
