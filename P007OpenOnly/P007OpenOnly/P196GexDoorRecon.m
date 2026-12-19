@@ -43,7 +43,7 @@
 typedef char p196_name_t[128];
 extern kern_return_t bootstrap_look_up(mach_port_t, p196_name_t, mach_port_t *);
 
-#define P196_BUILD @"p196-gex-doorrecon-v5-libpaths"
+#define P196_BUILD @"p196-gex-doorrecon-v6-retriever"
 #define P196_SERVICE @"com.apple.generativeexperiences.externaltextcomposition"
 
 static const char *p196_frameworks[] = {
@@ -214,12 +214,16 @@ static BOOL p196_f2_selector(NSString *sel) {
     {
         /* candidate services: externaltextcomposition is census-LIVE; the
            sibling Server classes imply sibling mach endpoints — probe them. */
+        /* v6: REAL sibling names from the RE (out/rc/GEXD_ANALYSIS.md) —
+           the 4097 'helper' errors were a PROTOCOL MISMATCH: the retrieval
+           methods belong to the RETRIEVER endpoint, not externaltextcomposition.
+           The RE found NO entitlement/audit-token gate in the retrieval path. */
         NSArray *svcNames = @[
+            @"com.apple.generativeexperiences.retriever",
             @"com.apple.generativeexperiences.externaltextcomposition",
             @"com.apple.generativeexperiences.summarization",
-            @"com.apple.generativeexperiences.systemretrieval",
-            @"com.apple.generativeexperiences.session",
-            @"com.apple.generativeexperiences.availability",
+            @"com.apple.generativeexperiences.generativeexperiencessession",
+            @"com.apple.generativeexperiences.availabilityService",
         ];
         kern_return_t (*pBoot)(mach_port_t, p196_name_t, mach_port_t *) =
             (kern_return_t (*)(mach_port_t, p196_name_t, mach_port_t *))dlsym(RTLD_DEFAULT, "bootstrap_look_up");
