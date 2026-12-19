@@ -47,6 +47,7 @@
 #import <string.h>
 #import <sys/socket.h>
 #import <unistd.h>
+#import <mach/mach.h>
 
 #define P194_BUILD   @"p194-zombiehunt-v1"
 #define P194_TRIES   400000
