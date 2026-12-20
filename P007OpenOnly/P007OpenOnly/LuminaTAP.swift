@@ -32,6 +32,10 @@ enum LuminaTAP {
             return "STOP p010obj — SURVIVED 2026-08-31. Not last-ref UAF. Not KRW.\n"
         case "t019":
             return "STOP t019 — Lookup-nil under lock is XR leak class.\n"
+        case "p192":
+            return "STOP p192 — sel36 is not a descriptor-state oracle: the control runs proved it returns "
+                + "5 different values in 5 reads on a LIVE, never-detached resource (~100 runs, 12/13-12/20). "
+                + "The probe cannot see the released descriptor; the lane needs a redesigned oracle.\n"
         case "p011v3", "p011v4", "p011v5", "p011v6", "p011v7", "p011v8", "p011v9", "p011v10", "p012ctx",
              "p010pduaf", "p010twoconn", "p010pdsweep", "p010krwv2", "p014ane", "p014b", "p015", "p017":
             return "STOP \(id) — leftover wire/UAF race, not in the 23F77 prove set.\n"
