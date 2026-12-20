@@ -58,7 +58,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define P198_BUILD   @"p198-fieldreflect-v4-mergedhunt"
+#define P198_BUILD   @"p198-fieldreflect-v5-nqcycle"
 #define P198_ATTEMPTS 3
 #define P198_SECONDS  10
 #define P198_RACERS    4
@@ -317,37 +317,54 @@ static void *p198_r3(void *u) {
    aliases a live kernel data-queue page (read AND write channel into
    kernel-shared memory). Capped at P198_NQ_MAX for the p197-v3
    crash-safety law; the connection is closed by the tap. */
-struct p198_nq_shared { atomic_bool stop; p198_io_connect_t uc; _Atomic uint64_t made, fail; };
+struct p198_nq_shared { atomic_bool stop; p198_io_connect_t uc; _Atomic uint64_t made, fail, batches; };
 static void *p198_r4(void *u) {
     struct p198_nq_shared *ns = (struct p198_nq_shared *)u;
-    if (!p198_getsvc || !p198_ioopen || !p198_call) { ns->uc = 0; return NULL; }
-    p198_io_service_t svc = p198_getsvc(*p198_mainPort, p198_match("IOGPU"));
-    p198_io_connect_t uc = 0;
-    if (!svc || p198_ioopen(svc, mach_task_self_, 1, &uc) != 0 || !uc) {
-        if (svc) p198_objrel(svc);
-        ns->uc = 0;
-        return NULL;
-    }
-    p198_objrel(svc);
-    ns->uc = uc;
-    uint64_t seq = 0;
-    while (!atomic_load(&ns->stop) && seq < P198_NQ_MAX) {
-        uint64_t in[2] = { 0x1fd, 0x1c };
-        struct { uint64_t mem; uint32_t id; uint32_t pad; } out;
-        size_t osz = sizeof out;
-        memset(&out, 0, sizeof out);
-        if (p198_call(uc, P198_SEL_NQ_CREATE, in, 2, NULL, 0, NULL, NULL, &out, &osz) != 0 || !out.mem) {
+    if (!p198_getsvc || !p198_ioopen || !p198_call || !p198_ioclose) { ns->uc = 0; return NULL; }
+    /* v5: BOUNDED CYCLING. The v4 device law: the one-shot 300-cap was
+       exhausted inside round 0, leaving 11 of 12 rounds with NO NQ pressure.
+       Cycling keeps the crash-safety cap per batch (the p197 v3 law) while
+       restoring continuous competition: each batch opens a connection,
+       creates P198_NQ_MAX exact-page queues marked with batch+seq, then
+       CLOSES the connection (p195 teardown law: closing frees the batch)
+       and repeats — freed NQ pages + the zombie's freed pages all in the
+       pool, every round. Marks carry the batch id so a rebind names its
+       tenant batch. r4 closes its own connection on every exit path. */
+    while (!atomic_load(&ns->stop)) {
+        p198_io_service_t svc = p198_getsvc(*p198_mainPort, p198_match("IOGPU"));
+        p198_io_connect_t uc = 0;
+        if (!svc || p198_ioopen(svc, mach_task_self_, 1, &uc) != 0 || !uc) {
+            if (svc) p198_objrel(svc);
             atomic_fetch_add(&ns->fail, 1);
-            usleep(2000);
+            usleep(50000);
             continue;
         }
-        volatile uint64_t *w = (volatile uint64_t *)(uintptr_t)out.mem;
-        uint64_t mark = P198_NQ_MARK_BASE | (uint64_t)(seq & 0xffff);
-        w[0x100 / 8] = mark;
-        w[0x800 / 8] = mark;
-        seq++;
-        atomic_fetch_add(&ns->made, 1);
+        p198_objrel(svc);
+        ns->uc = uc;
+        uint64_t batch = atomic_load(&ns->batches);
+        uint64_t seq = 0;
+        while (!atomic_load(&ns->stop) && seq < P198_NQ_MAX) {
+            uint64_t in[2] = { 0x1fd, 0x1c };
+            struct { uint64_t mem; uint32_t id; uint32_t pad; } out;
+            size_t osz = sizeof out;
+            memset(&out, 0, sizeof out);
+            if (p198_call(uc, P198_SEL_NQ_CREATE, in, 2, NULL, 0, NULL, NULL, &out, &osz) != 0 || !out.mem) {
+                atomic_fetch_add(&ns->fail, 1);
+                usleep(2000);
+                continue;
+            }
+            volatile uint64_t *w = (volatile uint64_t *)(uintptr_t)out.mem;
+            uint64_t mark = P198_NQ_MARK_BASE | ((batch & 0xffffull) << 16) | (uint64_t)(seq & 0xffffull);
+            w[0x100 / 8] = mark;
+            w[0x800 / 8] = mark;
+            seq++;
+            atomic_fetch_add(&ns->made, 1);
+        }
+        p198_ioclose(uc);
+        ns->uc = 0;
+        atomic_fetch_add(&ns->batches, 1);
     }
+    if (ns->uc) { p198_ioclose(ns->uc); ns->uc = 0; }
     return NULL;
 }
 
@@ -624,9 +641,10 @@ static void *p198_r4(void *u) {
             pixId = [NSString stringWithFormat:@"other-surface magic sid=%llu",
                      (unsigned long long)(firstQ & 0xFFFFFFull)];
         else pixId = [NSString stringWithFormat:@"non-magic 0x%016llx", (unsigned long long)firstQ];
-        L([NSString stringWithFormat:@"round %d: churn=%d socks +%llu surf +%llu nq; fields%@ pixelNZ=%d pixelBand=%d pixel[0]=%@%@",
+        L([NSString stringWithFormat:@"round %d: churn=%d socks +%llu surf +%llu nq (%llu batches); fields%@ pixelNZ=%d pixelBand=%d pixel[0]=%@%@",
            r, sockOK, (unsigned long long)atomic_load(&cs.made),
            (unsigned long long)atomic_load(&ns.made),
+           (unsigned long long)atomic_load(&ns.batches),
            changed ? @" CHANGED" : @" same", nz, band, pixId,
            nqMark ? @"  *** NQ-MARKER PRESENT ***" : @""]);
         if (changed)
