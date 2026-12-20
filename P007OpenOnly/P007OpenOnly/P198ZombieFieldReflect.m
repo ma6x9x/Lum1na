@@ -58,7 +58,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define P198_BUILD   @"p198-fieldreflect-v6-nqcycle-fix"
+#define P198_BUILD   @"p198-fieldreflect-v7-idslot"
 #define P198_ATTEMPTS 3
 #define P198_SECONDS  10
 #define P198_RACERS    4
@@ -686,7 +686,43 @@ static void *p198_r4(void *u) {
     atomic_store(&ns.stop, true);
     pthread_join(tnq, NULL);
     if (ns.uc) p198_ioclose(ns.uc);
-    if (!receipt && !refillReceipt && !nqReceipt)
+
+    /* v7: POST-CHURN ID-SLOT DISCRIMINATOR — the decisive zombie test that
+       does NOT depend on the freed memory being refilled. After all churn:
+       if a fresh Lookup of the captured sid returns a DIFFERENT-dimensioned
+       surface (an r3 varied-dim churn product took the id slot) while the
+       HELD object still reflects the captured dims, the held reference is
+       reading the OLD FREED inner struct through the stale client mapping —
+       ZOMBIE PROVEN by id-slot lifecycle alone. */
+    int zombieProven = 0;
+    {
+        void *f3 = p198_sfLookup(zsid);
+        struct p198_fields nowF;
+        p198_reflect(zombie, &nowF);
+        int heldUnchanged = memcmp(&nowF, &cap, sizeof nowF) == 0;
+        if (f3) {
+            struct p198_fields f3f;
+            p198_reflect(f3, &f3f);
+            int idMoved = memcmp(&f3f, &cap, sizeof f3f) != 0;
+            void *b3 = p198_sfBase(f3);
+            L([NSString stringWithFormat:@"post-churn Lookup(sid=%u): id=%u alloc=%zu w=%zu h=%zu bpr=%zu bpe=%zu base=%@ (held fields%@)",
+               zsid, f3f.id, f3f.alloc, f3f.w, f3f.h, f3f.bpr, f3f.bpe,
+               (b3 == zbase) ? @"SAME-as-captured" : @"MOVED",
+               heldUnchanged ? @" unchanged" : @" CHANGED"]);
+            if (idMoved && heldUnchanged) {
+                zombieProven = 1;
+                L(@"=== ZOMBIE PROVEN (id-slot test): the id moved to a new tenant during churn while the "
+                  @"held object still reflects the captured dims — the held reference reads the OLD FREED "
+                  @"inner struct through the stale client mapping. The read-by-reuse channel is established "
+                  @"at the id-slot level; the kptr upgrade needs a pointer-bearing refill.");
+            }
+            CFRelease(f3);
+        } else {
+            L([NSString stringWithFormat:@"post-churn Lookup(sid=%u) = NULL — the id went dead under the is-alive gate after churn %@", zsid,
+               heldUnchanged ? @"(held fields unchanged — consistent with zombie-leftover)" : @""]);
+        }
+    }
+    if (!receipt && !refillReceipt && !nqReceipt && !zombieProven)
         L(@"no field flip, no NQ marker, and no kernel-band content across all rounds even with all three "
           @"churn classes — the captured object was a LIVE recycle whose backing the kernel owns outright. "
           @"Honest negative; re-tap re-rolls.");
