@@ -58,7 +58,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define P198_BUILD   @"p198-fieldreflect-v5-nqcycle"
+#define P198_BUILD   @"p198-fieldreflect-v6-nqcycle-fix"
 #define P198_ATTEMPTS 3
 #define P198_SECONDS  10
 #define P198_RACERS    4
@@ -594,7 +594,7 @@ static void *p198_r4(void *u) {
     pthread_create(&tch, &ca2, p198_r3, &cs);
     struct p198_nq_shared ns;
     atomic_store(&ns.stop, false);
-    ns.made = 0; ns.fail = 0; ns.uc = 0;
+    ns.made = 0; ns.fail = 0; ns.uc = 0; ns.batches = 0;   /* v6: batches was uninitialized stack garbage (the '2881 batches at round 0' artifact) */
     pthread_t tnq;
     pthread_create(&tnq, &ca2, p198_r4, &ns);
     int receipt = 0, refillReceipt = 0, nqReceipt = 0;
