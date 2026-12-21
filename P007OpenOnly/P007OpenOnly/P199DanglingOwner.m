@@ -67,7 +67,7 @@ typedef CFTypeRef (*p199_create_t)(CFDictionaryRef);
 typedef uint32_t (*p199_getid_t)(CFTypeRef);
 typedef void (*p199_rel_t)(CFTypeRef);
 
-#define P199_BUILD      @"p199-dangling-owner-v2-shapesweep"
+#define P199_BUILD      @"p199-dangling-owner-v3-uniquekeys"
 #define P199_N_DANGLE   8
 #define P199_CHURN      64
 
@@ -235,23 +235,33 @@ static CFTypeRef p199_mk_surf(void) {
     uint32_t sid = s ? sGetID(s) : 0;
     O([NSString stringWithFormat:@"[surf] %@ sid=%u", s ? @"ok" : @"fail", sid]);
     mach_port_t wp = p199_wake();
-    p199_in24_t reg = { sid, 1, sid };       /* {surface id, 1, dup key} — the p168 contract */
-    /* v2: the 4-shape calibration sweep (with send-right) — decode which
-       gate the 2c2 came from: 0=sync 2c2 (asyncRef==NULL); 1=the contract;
-       2=ref0 registers; 3=outputCnt=NULL variant; 2c9=dup; 2e2=dummy table */
+    /* v3: UNIQUE DUP KEY per registration (in[1] is the dup key per the
+       RE; the v2 sweep's successful node wasn't removed by sel-18 and
+       the follow-up register hit the dup-check 2c9). The fanout goes to
+       ALL nodes regardless of key, so key uniqueness is free. */
+    p199_in24_t reg = { sid, 0x1991, sid };
+    /* v2 sweep: keep for the gate decode (each shape gets a unique key) */
     O(@"[A] shape sweep (send-right inserted on the wake port):");
+    BOOL anyRegistered = NO;
     for (int shape = 0; shape < 4; shape++) {
-        kern_return_t r = p199_regshape(conn, 17, &reg, shape, wp, YES);
-        O([NSString stringWithFormat:@"      shape=%d -> kr=%#x", shape, (unsigned)r]);
-        if (r == KERN_SUCCESS) {
-            p199_in24_t dg = { sid, 1, sid };
-            p199_regshape(conn, 18, &dg, shape, wp, YES);   /* clean the node */
-        }
+        p199_in24_t rs = { sid, (uint64_t)(0x1990 + shape), sid };
+        kern_return_t r = p199_regshape(conn, 17, &rs, shape, wp, YES);
+        O([NSString stringWithFormat:@"      shape=%d (key 0x%llx) -> kr=%#x", shape,
+           (unsigned long long)(0x1990 + shape), (unsigned)r]);
+        if (r == KERN_SUCCESS) anyRegistered = YES;
     }
-    kr = p199_reg(conn, 17, &reg, wp);
-    O([NSString stringWithFormat:@"[A] register sel-17 (shape-1 + send right) -> kr=%#x (%@)",
-       (unsigned)kr, kr == KERN_SUCCESS ? @"node registered" : @"refused"]);
-    if (kr == KERN_SUCCESS && s) {
+    /* v3: if the sweep registered (shape-1 = the v2 breakthrough), USE it —
+       no extra register (that was the 2c9 collision). Otherwise one fresh
+       register with a unique key. */
+    if (!anyRegistered) {
+        kr = p199_reg(conn, 17, &reg, wp);
+        O([NSString stringWithFormat:@"[A] fresh register (key 0x1991) -> kr=%#x (%@)",
+           (unsigned)kr, kr == KERN_SUCCESS ? @"node registered" : @"refused"]);
+        anyRegistered = (kr == KERN_SUCCESS);
+    } else {
+        O(@"[A] sweep already registered the node (shape-1 + send right = the v2 breakthrough) — using it");
+    }
+    if (anyRegistered && s) {
         sRel(s);                             /* the unused transition fires the fanout */
         O(@"[A] surface released — fanout should fire to the registered node");
         for (int i = 0; i < 5; i++) {
@@ -263,11 +273,14 @@ static CFTypeRef p199_mk_surf(void) {
                 break;
             }
         }
-        /* clean dereg so stage A leaves zero state */
-        p199_in24_t dereg = { sid, 1, sid };
-        kern_return_t dkr = p199_reg(conn, 18, &dereg, wp);
-        O([NSString stringWithFormat:@"[A] dereg sel-18 -> kr=%#x (%@)", (unsigned)dkr,
-           dkr == KERN_SUCCESS ? @"node removed — clean exit" : @"dereg refused (note: node may persist!)"]);
+        /* v3: dereg every possibly-registered key (the sweep may have
+           registered shape-2's ref0 node too). Log each kr — the v2 run
+           showed sel-18 cleanup failing silently, which caused the 2c9. */
+        for (uint64_t key = 0x1990; key <= 0x1993; key++) {
+            p199_in24_t dg = { sid, key, sid };
+            kern_return_t dkr = p199_regshape(conn, 18, &dg, 1, wp, YES);
+            O([NSString stringWithFormat:@"[A] dereg sel-18 (key 0x%llx) -> kr=%#x", key, (unsigned)dkr]);
+        }
     } else if (s) {
         sRel(s);
     }
@@ -279,7 +292,7 @@ static CFTypeRef p199_mk_surf(void) {
         int ok = 0;
         mach_port_t wpb = p199_wake();
         for (int i = 0; i < P199_N_DANGLE; i++) {
-            p199_in24_t r = { sid, (uint64_t)(0x100 + i), (uint64_t)(0x100 + i) };
+            p199_in24_t r = { sid, (uint64_t)(0x3000 + i), (uint64_t)(0x3000 + i) };
             if (p199_reg(conn, 17, &r, wpb) == KERN_SUCCESS) ok++;
         }
         O([NSString stringWithFormat:@"[B] registered %d/%d nodes (dangling after death)", ok, P199_N_DANGLE]);
