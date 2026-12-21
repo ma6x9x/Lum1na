@@ -43,7 +43,7 @@
 typedef char p196_name_t[128];
 extern kern_return_t bootstrap_look_up(mach_port_t, p196_name_t, mach_port_t *);
 
-#define P196_BUILD @"p196-gex-doorrecon-v8-ownproto"
+#define P196_BUILD @"p196-gex-doorrecon-v9-hardened"
 #define P196_SERVICE @"com.apple.generativeexperiences.externaltextcomposition"
 
 static const char *p196_frameworks[] = {
@@ -246,8 +246,13 @@ static BOOL p196_f2_selector(NSString *sel) {
                1 for deviceOwnerNameWith:, 2 for the with: handlers. */
             /* v8: call the REACHABLE endpoint's OWN protocol — the census proved
                the retriever/credential endpoints are mach-lookup-gated (kr=1100). */
+            /* v9: the 4-arg requestShortFormSmartReplies call is REMOVED —
+               the 15:36:40 crash (P007OpenOnly-2026-12-20-153640.ips)
+               traced libsystem_blocks -> Foundation -> our binary during
+               exactly this manual-FFI sequence; the hand-built block cast
+               is the suspect. Only the v4-PROVEN 2-arg reply-block shape
+               stays (prewarm + summarization answered cleanly on v4/v7). */
             NSArray *reads = @[
-                @[ @"ExternalTextCompositionXPCProtocol", @"requestShortFormSmartRepliesWithInputContextHistory:documentType:options:with:", @4 ],
                 @[ @"TextCompositionXPCProtocol", @"prewarmSmartRepliesWithDocumentType:", @2 ],
                 @[ @"SummarizationXPCProtocol", @"performSummarizationRequest:with:", @2 ],
             ];
@@ -276,19 +281,7 @@ static BOOL p196_f2_selector(NSString *sel) {
                          [selName hasPrefix:@"readData"] ? [NSDictionary dictionary] : nil;
                 L([NSString stringWithFormat:@"    CALL %@.%@ (arg=%@)", protoName, selName,
                    arg == nil ? @"nil" : [arg description]]);
-                if (arity >= 3) {
-                    /* the smart replies call: inputContextHistory + documentType +
-                       options + reply block */
-                    void (^blk4)(id, id) = ^(id r, id e) {
-                        [replyLog appendFormat:@"%@%@", r ? [@"REPLY: " stringByAppendingString:[r description]] : @"(no payload)",
-                          e ? [NSString stringWithFormat:@"  (err %@)", e] : @""];
-                        replied = 1;
-                    };
-                    void (*send4)(id, SEL, id, id, id, void (^)(id, id)) =
-                        (void (*)(id, SEL, id, id, id, void (^)(id, id)))objc_msgSend;
-                    send4(proxy, NSSelectorFromString(selName),
-                          [NSDictionary dictionary], @"", nil, blk4);
-                } else if (arity == 1) {
+                if (arity == 1) {
                     void (^blk)(id) = ^(id r) {
                         [replyLog appendFormat:@"REPLY: %@", r ? [r description] : @"(nil)"];
                         replied = 1;
