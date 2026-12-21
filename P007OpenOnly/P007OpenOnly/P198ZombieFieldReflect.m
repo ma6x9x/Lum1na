@@ -42,6 +42,7 @@
 #import "P198ZombieFieldReflect.h"
 #import "LabDeviceProfile.h"
 #import "LabLocalTime.h"
+#import "P007Board.h"
 
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
@@ -58,7 +59,7 @@
 #import <time.h>
 #import <unistd.h>
 
-#define P198_BUILD   @"p198-fieldreflect-v8-racedurnq"
+#define P198_BUILD   @"p198-fieldreflect-v9-knobs-board"
 #define P198_ATTEMPTS 3
 #define P198_SECONDS  10
 #define P198_RACERS    4
@@ -253,6 +254,13 @@ static void *p198_r1(void *u) {
     return NULL;
 }
 
+static int g_fd198 = -1;   /* unused placeholder for symmetry */
+
+/* v9 (Mind v2): knob globals — set by the tap from p198_knob.txt before
+   the threads start; r2's dead-id gap and r4's batch size are the arms. */
+static uint32_t g_p198_r2gap = 2000;
+static uint32_t g_p198_nqmax = P198_NQ_MAX;
+
 static void *p198_r2(void *u) {
     struct p198_shared *s = (struct p198_shared *)u;
     CFDictionaryRef d = p198_surf_dict();
@@ -270,10 +278,9 @@ static void *p198_r2(void *u) {
         CFRelease(v);
         /* v8: the DEAD-ID GAP WIDENER. Without this, R2's next create
            immediately re-takes the freed id and the racer can never land
-           in the dangling-entry window. 2ms keeps ~12 racer lookups in
-           every gap (4 racers x ~3000/s x 2ms) while keeping the id
-           source flowing. */
-        usleep(2000);
+           in the dangling-entry window. The gap is a Mind-v2 ARM knob
+           (p198_knob.txt: r2gap=N) — 2ms default, 10ms the widened roll. */
+        usleep(g_p198_r2gap);
     }
     if (d) CFRelease(d);
     return NULL;
@@ -352,7 +359,8 @@ static void *p198_r4(void *u) {
         uint64_t batchId = atomic_load(&ns->batches);
         uint64_t bLo = gseq, local = 0;
         uint64_t maps[P198_NQ_MAX];
-        while (!atomic_load(&ns->stop) && local < P198_NQ_MAX) {
+        uint32_t nqCap = g_p198_nqmax < P198_NQ_MAX ? g_p198_nqmax : P198_NQ_MAX;
+        while (!atomic_load(&ns->stop) && local < nqCap) {
             uint64_t in[2] = { 0x1fd, 0x1c };
             struct { uint64_t mem; uint32_t id; uint32_t pad; } out;
             size_t osz = sizeof out;
@@ -473,6 +481,30 @@ static void *p198_r4(void *u) {
         }
     }
 
+    /* v9 (Mind v2): KNOB FILE = the bandit ARM. Documents/p198_knob.txt with
+       lines like 'r2gap=10000' / 'nqmax=200' / 'racers=6' overrides the
+       compile-time constants and the tap LOGS WHICH ARM RAN — so the learn
+       journal can compare arms across taps (the dead-id gap and the NQ
+       batch size are the two highest-signal knobs on this lane). */
+    uint32_t knobR2Gap = 2000, knobNqMax = P198_NQ_MAX, knobRacers = P198_RACERS;
+    {
+        NSString *kp = [docs stringByAppendingPathComponent:@"p198_knob.txt"];
+        NSString *kt = [NSString stringWithContentsOfFile:kp encoding:NSUTF8StringEncoding error:nil];
+        for (NSString *line in [kt componentsSeparatedByCharactersInSet:[NSCharacterSet newlineCharacterSet]]) {
+            NSArray *kv = [line componentsSeparatedByString:@"="];
+            if (kv.count != 2) continue;
+            NSString *k = [kv[0] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            NSString *v = [kv[1] stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            if ([k isEqualToString:@"r2gap"]) knobR2Gap = (uint32_t)strtoul(v.UTF8String, NULL, 0);
+            else if ([k isEqualToString:@"nqmax"]) knobNqMax = (uint32_t)strtoul(v.UTF8String, NULL, 0);
+            else if ([k isEqualToString:@"racers"]) knobRacers = (uint32_t)strtoul(v.UTF8String, NULL, 0);
+        }
+        g_p198_r2gap = knobR2Gap;
+        g_p198_nqmax = knobNqMax;
+        L([NSString stringWithFormat:@"[arm] p198_knob: r2gap=%u nqmax=%u racers=%u %@",
+           knobR2Gap, knobNqMax, knobRacers, kt.length ? @"(from file)" : @"(defaults — the knob file is absent)"]);
+    }
+
     /* ---- v8: the NQ churn starts BEFORE S1 and runs the whole tap ----
        (the critical fix: capturable zombies need kernel-page competition
        DURING the race, not just after capture) */
@@ -584,6 +616,14 @@ static void *p198_r4(void *u) {
                        sid, (long)wr]);
                 }
             }
+            /* v9: BOARD RECEIPT — every foreign exhibit lands in the ledger
+               with its artifact cross-reference (the report assembly reads
+               the board, not the logs). */
+            [[P007Board shared] recordReceipt:@"foreign_capture"
+                                       detail:[NSString stringWithFormat:@"sid=%u w=%zu h=%zu alloc=%zu bpe=%zu",
+                                               f2f.w, f2f.h, f2f.alloc, f2f.bpe]
+                                      artifact:[NSString stringWithFormat:@"p198_foreign_%u.bin", sid]
+                                       source:@"p198"];
         }
         if (f2) CFRelease(f2);
 
@@ -625,6 +665,10 @@ static void *p198_r4(void *u) {
                        @"kernel page. Write-through-stale-mapping into LIVE kernel-shared memory demonstrated.",
                        (unsigned long long)nonce, fb, noff, (void *)(uintptr_t)ns.heldMaps[found],
                        (unsigned long long)hb, found]);
+                    [[P007Board shared] recordReceipt:@"write_alias"
+                                               detail:@"stale surface mapping aliases a live kernel NQ page (nonce confirmed)"
+                                              artifact:@"p198_fieldreflect_log.txt"
+                                               source:@"p198"];
                 } else {
                     L([NSString stringWithFormat:@"nonce not found in held batch (batch=%llu held=%llu, %d maps) — the aliased "
                        @"page's batch already rotated/freed; the marker read is still the rebind receipt, the alias "

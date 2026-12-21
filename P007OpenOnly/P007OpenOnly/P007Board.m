@@ -298,6 +298,21 @@ static NSString *P007BoardBootUUID(void) {
             if (hits < 1) hits = 1;
             ex[@"hits"] = @(hits + 1);
             ex[@"lastSeen"] = now;
+            /* v2: cross-boot stability tracking — the update path previously
+               never touched boot_uuid, so pre-2026-11-19 entries stayed ''
+               forever and multi-boot sightings were uncountable. */
+            NSString *bu = P007BoardBootUUID();
+            if (bu.length) {
+                if (ex[@"boot_uuid"] && [ex[@"boot_uuid"] isKindOfClass:[NSString class]] &&
+                    [ex[@"boot_uuid"] length] > 0 && ![ex[@"boot_uuid"] isEqualToString:bu]) {
+                    NSInteger sb = [ex[@"seenBoots"] respondsToSelector:@selector(integerValue)]
+                                  ? [ex[@"seenBoots"] integerValue] : 1;
+                    ex[@"seenBoots"] = @(sb + 1);
+                    ex[@"boot_uuids_seen"] = [NSString stringWithFormat:@"%@,%@", ex[@"boot_uuids_seen"] ?: @"", bu];
+                }
+                if (![ex[@"boot_uuid"] isKindOfClass:[NSString class]] || [ex[@"boot_uuid"] length] == 0)
+                    ex[@"boot_uuid"] = bu;
+            }
             if (![ex[@"source"] isEqualToString:src]) {
                 NSMutableArray *sources = [[ex[@"sources"] isKindOfClass:[NSArray class]] ? ex[@"sources"] : nil mutableCopy]
                                           ?: [NSMutableArray array];
@@ -311,18 +326,72 @@ static NSString *P007BoardBootUUID(void) {
             return;
         }
 
+        /* v2: type classification — 16MB-aligned heap-band values are kalloc
+           ZONE BASES (arena boundaries), not object pointers; distinguishing
+           them lets the slide-mining filter to real object_ptr anchors. */
+        NSString *acl = @"object_ptr";
+        if ((va & 0xFFFFFFULL) == 0) acl = @"zone_base";
+        else if (va == 0xffffffe9ffffffffULL) acl = @"mask_value";
+
         [leaks addObject:@{
             @"va": vaStr,
             @"kind": k,
+            @"class": acl,                                  /* v2 */
+            @"low_bits": [NSString stringWithFormat:@"0x%06llx", va & 0xFFFFFFULL],  /* v2 */
             @"source": src,
             @"time": now,
             @"lastSeen": now,
             @"boot_uuid": P007BoardBootUUID(),   /* 2026-11-19: bulletproof same-boot provenance */
+            @"seenBoots": @1,                              /* v2 */
             @"hits": @1
         }];
-        if (leaks.count > 64) {
-            [leaks removeObjectsInRange:NSMakeRange(0, leaks.count - 64)];
+        /* v2: cap raised 64 -> 512 (the 64 cap silently truncated the p159
+           anchor corpus — 549 anchors harvested, 55 board entries survived) */
+        if (leaks.count > 512) {
+            [leaks removeObjectsInRange:NSMakeRange(0, leaks.count - 512)];
         }
+        [self persist];
+    }
+}
+
+/* v2: THE RECEIPTS LEDGER — structured exhibit entries with artifact
+   cross-references, so the report/attachment assembly is mechanical and
+   the evidence stops being fragmented across logs/bins/notes. */
+- (void)recordReceipt:(NSString *)cls
+               detail:(NSString *)detail
+              artifact:(NSString *)artifact
+               source:(NSString *)source {
+    if (cls.length == 0) return;
+    @synchronized (self) {
+        NSMutableArray *rc = [_d[@"receipts"] isKindOfClass:[NSMutableArray class]] ? _d[@"receipts"] : nil;
+        if (!rc) {
+            rc = [[_d[@"receipts"] isKindOfClass:[NSArray class]] ? _d[@"receipts"] : @[] mutableCopy]
+                 ?: [NSMutableArray array];
+            _d[@"receipts"] = rc;
+        }
+        NSString *key = [NSString stringWithFormat:@"%@|%@|%@", cls, detail ?: @"", artifact ?: @""];
+        for (NSUInteger i = 0; i < rc.count; i++) {
+            NSDictionary *e = rc[i];
+            if (![e isKindOfClass:[NSDictionary class]]) continue;
+            if ([[NSString stringWithFormat:@"%@|%@|%@", e[@"class"] ?: @"", e[@"detail"] ?: @"", e[@"artifact"] ?: @""]
+                  isEqualToString:key]) {
+                NSMutableDictionary *ex = [e mutableCopy];
+                ex[@"hits"] = @([ex[@"hits"] respondsToSelector:@selector(integerValue)] ? [ex[@"hits"] integerValue] + 1 : 2);
+                ex[@"lastSeen"] = LabLocalMilitaryNow() ?: @"?";
+                rc[i] = ex;
+                [self persist];
+                return;
+            }
+        }
+        [rc addObject:@{
+            @"class": cls,
+            @"detail": detail ?: @"",
+            @"artifact": artifact ?: @"",
+            @"source": source ?: @"?",
+            @"boot_uuid": P007BoardBootUUID(),
+            @"time": LabLocalMilitaryNow() ?: @"?",
+            @"hits": @1
+        }];
         [self persist];
     }
 }

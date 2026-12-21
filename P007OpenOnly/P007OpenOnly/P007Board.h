@@ -40,6 +40,12 @@ typedef uint32_t (*P007Kread32Fn)(uint64_t kaddr, BOOL *ok);
                kind:(NSString *)kind
              detail:(nullable NSString *)detail
              source:(NSString *)source;
+/// v2: the RECEIPTS LEDGER — typed exhibits with artifact cross-refs
+/// (foreign captures, death receipts, NQ-REBIND, ENGAGED, ...).
+- (void)recordReceipt:(NSString *)cls
+               detail:(nullable NSString *)detail
+              artifact:(nullable NSString *)artifact
+               source:(NSString *)source;
 - (void)setKread32:(nullable P007Kread32Fn)fn;
 - (nullable P007Kread32Fn)kread32Fn;
 - (BOOL)hasKread32Fn;
