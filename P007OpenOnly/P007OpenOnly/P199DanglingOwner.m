@@ -82,7 +82,7 @@ typedef void (*p199_rel_t)(CFTypeRef);
 typedef void (*p199_ucv_t)(CFTypeRef);
 typedef int  (*p199_ucg_t)(CFTypeRef);
 
-#define P199_BUILD      @"p199-dangling-owner-v6-attachout58"
+#define P199_BUILD      @"p199-dangling-owner-v7-regfirst"
 #define P199_N_DANGLE   8
 #define P199_CHURN      64
 
@@ -308,10 +308,19 @@ static CFTypeRef p199_mk_surf(void) {
     CFTypeRef s = p199_mk_surf();
     uint32_t sid = s ? sGetID(s) : 0;
     O([NSString stringWithFormat:@"[surf] %@ sid=%u", s ? @"ok" : @"fail", sid]);
-    /* v6: sel-13 = get root/UC stats — PROVEN zero-input, out struct 0x28:
-       copies root+0xac..0xc8 (root counters) + UC+0x126&1. Free decode of
-       which root/counters OUR connection sees. */
-    {
+    /* v7: ISOLATION + THE REORDERED RECIPE. The v6 tap decoded: sel-4 attach
+       SUCCEEDS with the full 0xc68 out struct (client-info carries the
+       recorded userland VA + surface geometry — the attach is PROVEN), but
+       every subsequent async register 2c2'd — while the same sweep worked
+       in v5b AFTER A FAILED attach. The poison is therefore the SUCCESSFUL
+       attach or the sel-13 call. THE RECIPE FIX: notifyOne validates
+       owner->clients[sid] at FANOUT time, not register time — REGISTER
+       FIRST, ATTACH SECOND, DECREMENT THIRD is equivalent and sidesteps
+       whatever the attach poisons. This tap runs the isolation ladder
+       (baseline sweep -> sel-13 -> register -> attach -> register) AND the
+       receipt attempt with the pre-registered nodes. */
+    mach_port_t wp = p199_wake();
+    void (^stats13)(const char *) = ^(const char *tag) {
         uint8_t st[0x28];
         memset(st, 0, sizeof st);
         size_t stN = sizeof st;
@@ -320,51 +329,12 @@ static CFTypeRef p199_mk_surf(void) {
                                     : (kern_return_t)0xe00002c7;
         NSMutableString *hx = [NSMutableString string];
         for (size_t i = 0; i < stN && i < 0x28; i++) [hx appendFormat:@"%02x", st[i]];
-        O([NSString stringWithFormat:@"[A] sel-13 stats -> kr=%#x (%zu bytes: %@)",
-           (unsigned)k13, stN, hx.length ? hx : @"(none)"]);
-    }
-    /* v5: THE ATTACH (RE Q2 — IOSURFACE_UC_SELECTOR_TABLE_24C65.md) — sel-4
-       is the cross-process attach path: sync IOConnectCallMethod(conn, 4,
-       scalar {sid}) constructs the IOSurfaceClient in OUR connection's
-       clients[] (the notifyOne validation index, the v4 no-message decode's
-       gate B) and pins the surface. The client-info struct it returns
-       includes the recorded userland VA — log it.
-       v6 FIX (the v5b tap decode): the table's PROVEN input-form column says
-       sel-4's REQUIRED struct-out is 0x58 bytes (entry dword cap 0xc68) —
-       v5b passed only 0x40 => kIOReturnBadArgument (0xe00002c2) from the
-       MARSHALING layer before the handler ran (all-zero out struct; sel-15
-       then 2c2'd on its own not-attached precondition). Same bug class as
-       the sel-17 asyncRef discovery: the marshaling layer enforces the
-       table dwords. Sweep the out size if 0x58 is refused. */
-    uint64_t cin[1] = { sid };
-    uint8_t cinfo[0xc68];
-    memset(cinfo, 0, sizeof cinfo);
-    kern_return_t kr4 = (kern_return_t)0xe00002c7;
-    size_t ok_size = 0;
-    for (size_t try_ = 0x58; try_ <= 0xc68 && kr4 != KERN_SUCCESS; try_ = (try_ == 0x58) ? 0xc68 : 0xc69) {
-        size_t cinfoN = try_;
-        uint32_t coutN = 0;
-        kr4 = sMethod ? sMethod(conn, 4, cin, 1, NULL, 0, NULL, &coutN, cinfo, &cinfoN)
-                      : (kern_return_t)0xe00002c7;
-        if (kr4 == KERN_SUCCESS) ok_size = try_;
-        O([NSString stringWithFormat:@"[A] sel-4 attach {sid=%u} outsize %#zx -> kr=%#x", sid, try_, (unsigned)kr4]);
-    }
-    if (kr4 == KERN_SUCCESS) {
-        NSMutableString *hex = [NSMutableString string];
-        for (size_t i = 0; i < ok_size && i < 0x40; i++) [hex appendFormat:@"%02x", cinfo[i]];
-        O([NSString stringWithFormat:@"[A] ATTACHED (client-info %zu bytes, first 0x40: %@)", ok_size,
-           hex.length ? hex : @"(none)"]);
-    } else {
-        O(@"[A] sel-4 attach refused at BOTH out sizes — next decode: entitlement gate or root mismatch");
-    }
-    mach_port_t wp = p199_wake();
-    /* v3: UNIQUE DUP KEY per registration (in[1] is the dup key per the
-       RE; the v2 sweep's successful node wasn't removed by sel-18 and
-       the follow-up register hit the dup-check 2c9). The fanout goes to
-       ALL nodes regardless of key, so key uniqueness is free. */
-    p199_in24_t reg = { sid, 0x1991, sid };
-    /* v2 sweep: keep for the gate decode (each shape gets a unique key) */
-    O(@"[A] shape sweep (send-right inserted on the wake port):");
+        O([NSString stringWithFormat:@"[A] sel-13 stats (%s) -> kr=%#x (%zu bytes: %@)",
+           tag, (unsigned)k13, stN, hx.length ? hx : @"(none)"]);
+    };
+    /* A1: BASELINE sweep — register BEFORE sel-13/attach (the v3/v5b order
+       that worked). If THIS fails, the poison predates our calls. */
+    O(@"[A1] BASELINE sweep (register first — the v5b-known-good order):");
     BOOL anyRegistered = NO;
     for (int shape = 0; shape < 4; shape++) {
         p199_in24_t rs = { sid, (uint64_t)(0x1990 + shape), sid };
@@ -373,16 +343,41 @@ static CFTypeRef p199_mk_surf(void) {
            (unsigned long long)(0x1990 + shape), (unsigned)r]);
         if (r == KERN_SUCCESS) anyRegistered = YES;
     }
-    /* v3: if the sweep registered (shape-1 = the v2 breakthrough), USE it —
-       no extra register (that was the 2c9 collision). Otherwise one fresh
-       register with a unique key. */
-    if (!anyRegistered) {
-        kr = p199_reg(conn, 17, &reg, wp);
-        O([NSString stringWithFormat:@"[A] fresh register (key 0x1991) -> kr=%#x (%@)",
-           (unsigned)kr, kr == KERN_SUCCESS ? @"node registered" : @"refused"]);
-        anyRegistered = (kr == KERN_SUCCESS);
+    /* A2: sel-13 stats (v6 called it before the failing sweep — isolate it) */
+    stats13("pre-attach");
+    /* A3: register AFTER sel-13 — does sel-13 poison the async path? */
+    {
+        p199_in24_t r3 = { sid, 0x1995, sid };
+        kern_return_t r = p199_regshape(conn, 17, &r3, 1, wp, YES);
+        O([NSString stringWithFormat:@"[A3] register after sel-13 (key 0x1995) -> kr=%#x %@", (unsigned)r,
+           r == KERN_SUCCESS ? @"— sel-13 is NOT the poison" : @"— sel-13 may be the poison"]);
+        if (r == KERN_SUCCESS) anyRegistered = YES;
+    }
+    /* A4: THE ATTACH at the PROVEN size (0xc68 — skip the 0x58 probe) */
+    uint64_t cin[1] = { sid };
+    uint8_t cinfo[0xc68];
+    memset(cinfo, 0, sizeof cinfo);
+    size_t cinfoN = sizeof cinfo;
+    uint32_t coutN = 0;
+    kern_return_t kr4 = sMethod ? sMethod(conn, 4, cin, 1, NULL, 0, NULL, &coutN, cinfo, &cinfoN)
+                                : (kern_return_t)0xe00002c7;
+    O([NSString stringWithFormat:@"[A4] sel-4 attach {sid=%u} outsize 0xc68 -> kr=%#x", sid, (unsigned)kr4]);
+    if (kr4 == KERN_SUCCESS) {
+        NSMutableString *hex = [NSMutableString string];
+        for (size_t i = 0; i < cinfoN && i < 0x40; i++) [hex appendFormat:@"%02x", cinfo[i]];
+        O([NSString stringWithFormat:@"[A4] ATTACHED (client-info %zu bytes, first 0x40: %@)", cinfoN,
+           hex.length ? hex : @"(none)"]);
     } else {
-        O(@"[A] sweep already registered the node (shape-1 + send right = the v2 breakthrough) — using it");
+        O(@"[A4] attach refused — decode: already-attached or root-lookup (the shared err+5 path)");
+    }
+    stats13("post-attach");
+    /* A5: register AFTER the attach — the v6 failing case, isolated */
+    {
+        p199_in24_t r5 = { sid, 0x1997, sid };
+        kern_return_t r = p199_regshape(conn, 17, &r5, 1, wp, YES);
+        O([NSString stringWithFormat:@"[A5] register after attach (key 0x1997) -> kr=%#x %@", (unsigned)r,
+           r == KERN_SUCCESS ? @"— the attach is NOT the poison" : @"— THE ATTACH POISONS the async register (v6 decode confirmed)"]);
+        if (r == KERN_SUCCESS) anyRegistered = YES;
     }
     if (anyRegistered && s) {
         /* v5: THE TRIGGER (RE Q3) — sel-15, scalar {sid, 0}, is the
@@ -405,8 +400,9 @@ static CFTypeRef p199_mk_surf(void) {
         for (int i = 0; i < 10 && !got; i++) got = p199_drain(wp, &m);
         if (got) {
             O([NSString stringWithFormat:@"=== CLEAN-FANOUT RECEIPT: msgh_id=0x%x msgh_size=0x%x (%@ record "
-                                      @"layout) — sel-4 attach -> sel-17 register -> sel-15 decrement -> "
-                                      @"fanout -> node port, end-to-end on 24C65. EXPECTED id 0x35. ===",
+                                      @"layout) — sel-17 REGISTER -> sel-4 ATTACH -> sel-15 DECREMENT -> "
+                                      @"fanout -> node port (the v7 register-first recipe), end-to-end on "
+                                      @"24C65. EXPECTED id 0x35. ===",
                (unsigned)m.msgh_id, (unsigned)m.msgh_size,
                m.msgh_size >= 0x80 ? @"64-bit" : @"32-bit"]);
             [[P007Board shared] recordReceipt:@"fanout_receipt"
@@ -433,9 +429,9 @@ static CFTypeRef p199_mk_surf(void) {
                                           source:@"p199"];
             }
         } else {
-            O(@"[A] no notification within 3s of the sel-15 decrement — decode order: sel-4 kr above (the "
-              @"RE precondition: the surface MUST be attached on this connection before sel-15 or it "
-              @"errors before any trigger), the sel-15 kr above, and the dereg krs below");
+            O(@"[A] no notification within 3s of the sel-15 decrement — decode: A1/A3/A5 register krs above "
+              @"(which stage still held nodes?), the A4 attach kr (clients[sid] must exist for notifyOne), "
+              @"and the sel-15 kr (its not-attached precondition errors BEFORE any trigger)");
         }
         sRel(s);
         /* v4: dereg SHAPE SWEEP — sel-18 (remove-by-key) returned 2c2 on the
@@ -443,13 +439,17 @@ static CFTypeRef p199_mk_surf(void) {
            sel-18 may be a SYNCHRONOUS selector (shape 0) or take a different
            in-struct. Sweep all four shapes per key, stop on first success. */
         int removed = 0;
-        for (uint64_t key = 0x1990; key <= 0x1993; key++) {
+        uint64_t keys[] = { 0x1990, 0x1991, 0x1992, 0x1993, 0x1995, 0x1997 };
+        for (size_t ki = 0; ki < sizeof(keys)/sizeof(keys[0]); ki++) {
+            uint64_t key = keys[ki];
             p199_in24_t dg = { sid, key, sid };
             for (int sh = 0; sh < 4; sh++) {
                 kern_return_t dkr = p199_regshape(conn, 18, &dg, sh, wp, YES);
-                O([NSString stringWithFormat:@"[A] dereg sel-18 key 0x%llx shape %d -> kr=%#x",
-                   (unsigned long long)key, sh, (unsigned)dkr]);
-                if (dkr == KERN_SUCCESS) { removed++; break; }
+                if (dkr == KERN_SUCCESS) {
+                    O([NSString stringWithFormat:@"[A] dereg sel-18 key 0x%llx shape %d -> kr=%#x",
+                       (unsigned long long)key, sh, (unsigned)dkr]);
+                    removed++; break;
+                }
             }
         }
         O([NSString stringWithFormat:@"[A] cleanup: %d/4 nodes removed via sel-18 (unreached nodes "
