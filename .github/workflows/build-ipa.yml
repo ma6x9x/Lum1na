@@ -1,12 +1,24 @@
 name: Lum1na Build
 
+# v2 trigger law (12/23): NO branch-push builds. Every push during a work
+# session cancelled the previous run before it could finish (two stacked
+# Mac jobs per push; macos-26 queue is the scarce one). Builds happen ONLY:
+#   - on demand: a tag push matching 'ipa-*' (git push origin ipa-NNN),
+#     which builds the Debug IPA only (the lab rig — what we tap); or
+#   - workflow_dispatch, with debug-only (default true) toggling the
+#     macos-15 shell-Lum1na job on when the main app IPA is also wanted.
 on:
   workflow_dispatch:
+    inputs:
+      debug-only:
+        description: 'Build only the Lum1na-Debug IPA (skip the macos-15 shell job)'
+        type: boolean
+        default: true
   push:
-    branches: [ main, develop ]
+    tags: [ 'ipa-*' ]
 
-# One IPA run per ref. A second push used to stack 3 macos-15 jobs and
-# starve Validation/Build IPA (cancelled with no log, runner_id=0).
+# One IPA run per ref. Tags are unique refs, so a requested build is never
+# cancelled by later work pushes.
 concurrency:
   group: lum1na-ipa-${{ github.ref }}
   cancel-in-progress: true
@@ -321,6 +333,7 @@ jobs:
   build:
     runs-on: macos-15
     needs: validate
+    if: ${{ github.event_name != 'push' && !inputs.debug-only }}
     timeout-minutes: 45
     name: "🔨 Build IPA"
 
