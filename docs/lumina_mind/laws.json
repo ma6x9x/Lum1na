@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-23-v8-refutation",
+  "updated": "2026-12-23-dual-half-decode",
   "laws": [
     {
       "id": "iosurface.uc.sync-poisons-async",
@@ -15,16 +15,16 @@
       "open": "mechanism unknown (userland IOKit state vs UC async registration)"
     },
     {
-      "id": "iosurface.attach.pin-count",
+      "id": "iosurface.client-state.dual-half-cas",
       "type": "state-count",
       "service": "IOSurfaceRootUserClient",
       "proven": [
         "24C65"
       ],
-      "law": "REFUTED as stated (v8 12/23): sel-15 {sid,0} x6 post-attach all kr=0 with NO became-unused \u2014 scalar1=0 does not walk the count to unused (either 0 is the increment half, or a purgeable-arm prerequisite is missing). AMENDED: sel-14 is the purgeable-state sibling; the trigger walk checks purge-inhibit at surface+0x3d2. Next: sel-14 arm + sel-15 {sid,1} direction (v9).",
-      "consequence": "became-unused (and thus the notify fanout) requires decrements == pins. A framework-created + sel-4-attached surface needs TWO sel-15 calls.",
-      "evidence": "p199 v7 12/23: single sel-15 kr=0 after attach = no notification (count 2->1); v8 decrements in a loop.; p199 v8 refutation 12/23",
-      "open": "direction bit + purgeable arm undecoded \u2014 v9 tests both"
+      "law": "DECODED (24C65, gate 0xfffffe000a3c3e44): client+0x90 packs TWO 32-bit counters. sel-15 scalar1=dir: dir=0 decrements the LOWER half, dir=1 the UPPER half; both saturate at 0; the gate returns 1 ONLY when the target half was exactly 1 (the 1->0 transition). The trigger 0xfffffe000a3ba3fc(surface, dir) \u2014 and thus the ONLY fanout call site \u2014 runs ONLY on a transition. Both halves decrement; they are different counters, not inc/dec.",
+      "consequence": "v8's six {sid,0} calls worked the lower half, which was never exactly 1 (gate returned 0; handler still returns kr=0 so kr cannot distinguish). PREDICTION (v9): the sel-4 attach pins the UPPER half to 1 -> the FIRST sel-15 {sid,1} call transitions -> trigger -> fanout -> msgh_id 0x35.",
+      "evidence": "disasm 12/23: gate CAS loop quoted; p199 v8 refutation; RE IOSURFACE_UC_SELECTOR_TABLE Q3.",
+      "open": "v9 confirms; then decode what initializes each half (the IOSurfaceClient ctor's +0x90 init) and the surface-level mirror at PAC(surface+0x178)+0x18"
     },
     {
       "id": "iosurface.uc.marshaling",
