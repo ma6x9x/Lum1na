@@ -1,0 +1,263 @@
+name: Lum1na-Debug IPA
+
+# The P007 lab rig (home-screen "Lum1na-Debugger"). THE build we tap.
+# On demand ONLY: workflow_dispatch, or a tag push matching 'ipa-*'
+# (git push origin ipa-NNN). Work pushes to main never queue builds.
+on:
+  workflow_dispatch:
+  push:
+    tags: [ 'ipa-*' ]
+
+concurrency:
+  group: lum1na-debug-build
+  cancel-in-progress: true
+
+env:
+  PROJECT_NAME: Lum1na
+  SCHEME_NAME: Lum1na
+  DEPLOYMENT_TARGET: "17.0"
+
+
+jobs:
+  build-debug:
+    runs-on: macos-26
+    timeout-minutes: 45
+    name: "🔨 Build Lum1na-Debug IPA"
+    env:
+      # Optional Apple development signing. Set these repository secrets to
+      # get Lum1na-Debug-signed-ipa (development profile, device UDIDs, app
+      # group). When unset, only the ldid/unsigned artifact is produced.
+      DEBUG_P12_BASE64: ${{ secrets.DEBUG_P12_BASE64 }}
+      DEBUG_P12_PASSWORD: ${{ secrets.DEBUG_P12_PASSWORD }}
+      DEBUG_PROFILE_BASE64: ${{ secrets.DEBUG_PROFILE_BASE64 }}
+      DEBUG_KEYCHAIN_PASSWORD: ${{ secrets.DEBUG_KEYCHAIN_PASSWORD }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Select Xcode 26.6
+        run: |
+          set -euo pipefail
+          # Pin a version. Do not sort Xcode_2*.app — that glob is what
+          # pulled Xcode 26 into the shell job and collided README.md.
+          if [ -d /Applications/Xcode_26.6.app ]; then
+            XCODE=/Applications/Xcode_26.6.app
+          elif [ -d /Applications/Xcode_26.5.app ]; then
+            XCODE=/Applications/Xcode_26.5.app
+          elif [ -d /Applications/Xcode_26.4.1.app ]; then
+            XCODE=/Applications/Xcode_26.4.1.app
+          elif [ -d /Applications/Xcode_26.3.app ]; then
+            XCODE=/Applications/Xcode_26.3.app
+          else
+            echo "ERROR: Xcode 26.x not found"
+            ls /Applications | grep -i xcode || true
+            exit 1
+          fi
+          echo "Using $XCODE"
+          sudo xcode-select -s "$XCODE/Contents/Developer"
+          # Do not pipe xcodebuild -version into head: NSFileHandle write
+          # aborts on SIGPIPE and the step dies.
+          xcodebuild -version
+
+      # T8150 (17 Pro Max / 24A435) P073 v13/v13b artifacts: the lab app's
+      # bundle carries BOTH addchain models — the committed 254-in
+      # (A14/23F77 lane, untouched) and the big-in addchains for the 0x10b8
+      # record area (255 in-bounds records): 300-in (v13b forging stream,
+      # 301 total = 43 records past the 0x10b8 boundary) with 257-in
+      # (v13 first round, 258 total = 3 OOB record writes) as fallback.
+      # Compile whichever committed copy is absent — NEVER bundle an
+      # uncompiled .mlmodel (coremlc breaks the IPA; ship precompiled
+      # .mlmodelc only).
+      - name: Ensure XVRC27_300in/257in_1out_addchain.mlmodelc (T8150, compiled)
+        run: |
+          set -euo pipefail
+          for ML in "XVRC27_300in_1out_addchain tools/make_300in_addchain.py" \
+                    "XVRC27_257in_1out_addchain tools/make_257in_addchain.py"; do
+            set -- $ML
+            MODEL="$1"; GEN="$2"
+            MLC="P007OpenOnly/P007OpenOnly/${MODEL}.mlmodelc"
+            if [ -d "$MLC" ]; then
+              echo "✓ Committed ${MLC} present — reusing (deterministic artifact)"
+              ls -la "$MLC" | head -3
+              continue
+            fi
+            echo "${MODEL} absent — compiling with coremlc (selected Xcode) via ${GEN}"
+            python3 -m venv /tmp/mvenv257
+            /tmp/mvenv257/bin/python -m pip install --quiet --upgrade pip
+            /tmp/mvenv257/bin/pip install --quiet coremltools numpy
+            OUT="$RUNNER_TEMP/${MODEL}out"
+            mkdir -p "$OUT"
+            /tmp/mvenv257/bin/python "$GEN" "$OUT"
+            test -d "$OUT/${MODEL}.mlmodelc"
+            cp -R "$OUT/${MODEL}.mlmodelc" "$MLC"
+          done
+
+      # Pin 17.0 so Sideloadly can install on 12 mini (iOS 17.3 / 21D50)
+      # and every later lab SKU. Do not raise this above 17.0.
+      - name: Build Unsigned IPA (Lum1na-Debug)
+        run: |
+          set -euo pipefail
+          echo "=== Starting Lum1na-Debug Build ==="
+          set +e
+          xcodebuild \
+            -project "P007OpenOnly/P007OpenOnly.xcodeproj" \
+            -scheme "P007OpenOnly" \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath "$RUNNER_TEMP/DerivedData-Debug" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="P007OpenOnly/P007OpenOnly/P007OpenOnly.free.entitlements" \
+            IPHONEOS_DEPLOYMENT_TARGET="${DEPLOYMENT_TARGET}" \
+            build 2>&1 | tee "$RUNNER_TEMP/build-debug.log"
+          RC=${PIPESTATUS[0]}
+          set -e
+          if [ $RC -ne 0 ]; then
+            echo ""
+            echo "================ REAL ERRORS (Lum1na-Debug) ================"
+            grep -nE ": error: |fatal error" "$RUNNER_TEMP/build-debug.log" | grep -v "cc1\|Failed frontend" | head -40
+            echo "============================================="
+            exit $RC
+          fi
+
+      - name: Package IPA (Lum1na-Debug)
+        run: |
+          set -euo pipefail
+          echo "=== Packaging Lum1na-Debug IPA ==="
+
+          APP_PATH=$(find "$RUNNER_TEMP/DerivedData-Debug/Build/Products" \
+            -type d -name "P007OpenOnly.app" | head -1)
+
+          if [ -z "$APP_PATH" ]; then
+            echo "❌ ERROR: P007OpenOnly.app not found"
+            exit 1
+          fi
+          echo "✓ Found app: $APP_PATH (home-screen name: Lum1na-Debugger)"
+
+          mkdir -p "Payload"
+          cp -R "$APP_PATH" "Payload/"
+
+          # Free-account entitlements live with the sources — proven on the
+          # rig. Embed next to the binary for the sign step + ldid fake-sign
+          # so Filza/appinst/Sideloadly accept it.
+          cp "P007OpenOnly/P007OpenOnly/P007OpenOnly.free.entitlements" "Payload/P007OpenOnly.app/"
+          if ! command -v ldid >/dev/null 2>&1; then
+            brew install ldid
+          fi
+          ldid -S"P007OpenOnly/P007OpenOnly/P007OpenOnly.free.entitlements" "Payload/P007OpenOnly.app/P007OpenOnly"
+          echo "✅ ldid fake-signed with P007OpenOnly.free.entitlements (app-group + get-task-allow)"
+
+          # a-Shell mini + libssh embeds for the debug terminal (soft)
+          for cand in "$HOME/Downloads/Terminal.ipa" "$HOME/Downloads"/a-Shell-mini*.ipa "$HOME/Downloads"/aShell-mini*.ipa; do
+            if [ -f "$cand" ]; then
+              python3 scripts/merge_ashell.py "Payload/P007OpenOnly.app" "$cand" || true
+              break
+            fi
+          done
+          ASHELL_IPA="" python3 scripts/merge_ashell.py "Payload/P007OpenOnly.app" || true
+
+          zip -r "Lum1na-Debug.ipa" "Payload"
+          echo "✅ Packaged Lum1na-Debug.ipa"
+
+      - name: Sign IPA with development profile (optional)
+        if: env.DEBUG_P12_BASE64 != '' && env.DEBUG_PROFILE_BASE64 != ''
+        run: |
+          set -euo pipefail
+          WORK="$RUNNER_TEMP/signing"
+          KC="$WORK/debug.keychain-db"
+          mkdir -p "$WORK"
+          printf '%s' "$DEBUG_P12_BASE64" | base64 --decode > "$WORK/debug.p12"
+          printf '%s' "$DEBUG_PROFILE_BASE64" | base64 --decode > "$WORK/debug.mobileprovision"
+          security create-keychain -p "$DEBUG_KEYCHAIN_PASSWORD" "$KC"
+          security set-keychain-settings -lut 21600 "$KC"
+          security unlock-keychain -p "$DEBUG_KEYCHAIN_PASSWORD" "$KC"
+          security import "$WORK/debug.p12" -k "$KC" -P "$DEBUG_P12_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$DEBUG_KEYCHAIN_PASSWORD" "$KC" >/dev/null
+          security list-keychains -d user -s "$KC" $(security list-keychains -d user | tr -d '"')
+          IDENTITY=$(security find-identity -v -p codesigning "$KC" | sed -n 's/.*) \([0-9A-F]\{40\}\) .*/\1/p' | head -1)
+          if [ -z "${IDENTITY:-}" ]; then
+            echo "ERROR: no code-signing identity in the imported p12"
+            security find-identity -v -p codesigning "$KC" || true
+            exit 1
+          fi
+          echo "identity: $IDENTITY"
+          security cms -D -i "$WORK/debug.mobileprovision" > "$WORK/profile.plist"
+          APPID=$(/usr/libexec/PlistBuddy -c "Print :Entitlements:application-identifier" "$WORK/profile.plist")
+          TEAMID=$(/usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.developer.team-identifier" "$WORK/profile.plist")
+          echo "profile AppID: $APPID  team: $TEAMID"
+          case "$APPID" in
+            *ma6x9x.P007OpenOnly) ;;
+            *) echo "ERROR: profile is not for ma6x9x.P007OpenOnly"; exit 1 ;;
+          esac
+          if ! /usr/libexec/PlistBuddy -c "Print :Entitlements:com.apple.security.application-groups" "$WORK/profile.plist" 2>/dev/null | grep -q "group.com.Lum1naDebug"; then
+            echo "ERROR: profile does not contain group.com.Lum1naDebug"
+            exit 1
+          fi
+          if ! /usr/libexec/PlistBuddy -c "Print :ProvisionedDevices" "$WORK/profile.plist" >/dev/null 2>&1; then
+            echo "ERROR: profile has no ProvisionedDevices (not a development profile?)"
+            exit 1
+          fi
+          cp P007OpenOnly/P007OpenOnly/P007OpenOnly.free.entitlements "$WORK/ent.plist"
+          /usr/libexec/PlistBuddy -c "Add :application-identifier string $APPID" "$WORK/ent.plist"
+          /usr/libexec/PlistBuddy -c "Add :com.apple.developer.team-identifier string $TEAMID" "$WORK/ent.plist"
+          cp "$WORK/debug.mobileprovision" "Payload/P007OpenOnly.app/embedded.mobileprovision"
+          if [ -d "Payload/P007OpenOnly.app/Frameworks" ]; then
+            find "Payload/P007OpenOnly.app/Frameworks" -depth \( -name "*.dylib" -o -name "*.framework" \) | while read -r f; do
+              codesign --force --sign "$IDENTITY" --timestamp=none "$f"
+            done
+          fi
+          codesign --force --sign "$IDENTITY" --entitlements "$WORK/ent.plist" --timestamp=none "Payload/P007OpenOnly.app"
+          codesign --verify --deep --strict --verbose=2 "Payload/P007OpenOnly.app"
+          rm -rf Payload-signed && mkdir -p Payload-signed/Payload
+          cp -R "Payload/P007OpenOnly.app" "Payload-signed/Payload/"
+          (cd Payload-signed && zip -qry ../Lum1na-Debug-signed.ipa Payload)
+          echo "✅ Signed IPA: Lum1na-Debug-signed.ipa"
+
+      - name: Verify IPA (Lum1na-Debug)
+        run: |
+          set -euo pipefail
+          IPA="Lum1na-Debug.ipa"
+          if [ ! -f "$IPA" ]; then
+            echo "❌ ERROR: $IPA not found"
+            exit 1
+          fi
+          SIZE=$(du -h "$IPA" | cut -f1)
+          echo "✅ IPA built: $IPA ($SIZE)"
+          if command -v ldid >/dev/null 2>&1; then
+            ldid -e "Payload/P007OpenOnly.app/P007OpenOnly" | grep -q "get-task-allow" && \
+              echo "✅ get-task-allow embedded" || \
+              echo "⚠️  get-task-allow missing from embedded plist"
+          fi
+
+      - name: Upload IPA Artifact (Lum1na-Debug)
+        uses: actions/upload-artifact@v4
+        with:
+          name: "Lum1na-Debug-unsigned-ipa"
+          path: "Lum1na-Debug.ipa"
+          retention-days: 1
+
+      - name: Upload Signed IPA (Lum1na-Debug, optional)
+        if: env.DEBUG_P12_BASE64 != '' && env.DEBUG_PROFILE_BASE64 != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: "Lum1na-Debug-signed-ipa"
+          path: "Lum1na-Debug-signed.ipa"
+          retention-days: 7
+
+      - name: Build Summary (Lum1na-Debug)
+        run: |
+          echo "### 🔬 Lum1na-Debug Build Complete" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Stage | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| Build | ✅ |" >> $GITHUB_STEP_SUMMARY
+          echo "| IPA | ✅ Lum1na-Debug-unsigned-ipa (30-day retention) |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "Runs P005–P099 primitives on ANY device (IDENT prints; unknown SKUs HOLD kernel-VA probes honestly)." >> $GITHUB_STEP_SUMMARY
+
+  # ============================================
+  # Term Lite — standalone payload-soft terminal
+  # ============================================
