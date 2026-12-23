@@ -1,0 +1,91 @@
+{
+  "version": 1,
+  "updated": "2026-12-23",
+  "laws": [
+    {
+      "id": "iosurface.uc.sync-poisons-async",
+      "type": "call-sequence",
+      "service": "IOSurfaceRootUserClient",
+      "proven": ["24C65"],
+      "law": "Any successful SYNC external method call on a UC connection makes every subsequent ASYNC call (IOConnectCallAsyncMethod) return 0xe00002c2. Sync calls remain unaffected.",
+      "consequence": "ALL async registrations (sel-17) MUST precede ANY sync call (sel-4/13/15/18) on the same connection.",
+      "evidence": "p199 v7 12/23: A1 async sweep pre-sync kr=0 x3; after sel-13, A3/A5 async = 2c2; sel-13/sel-4/sel-15 sync all kr=0.",
+      "open": "mechanism unknown (userland IOKit state vs UC async registration)"
+    },
+    {
+      "id": "iosurface.attach.pin-count",
+      "type": "state-count",
+      "service": "IOSurfaceRootUserClient",
+      "proven": ["24C65"],
+      "law": "Surface use-count pins: framework create (sel-0 on the framework conn) pins +1; sel-4 attach on any conn pins +1. sel-15 {sid,0} decrements 1 per call (saturating CAS).",
+      "consequence": "became-unused (and thus the notify fanout) requires decrements == pins. A framework-created + sel-4-attached surface needs TWO sel-15 calls.",
+      "evidence": "p199 v7 12/23: single sel-15 kr=0 after attach = no notification (count 2->1); v8 decrements in a loop.",
+      "open": "exact saturating behavior at 0 pending v8"
+    },
+    {
+      "id": "iosurface.uc.marshaling",
+      "type": "marshaling",
+      "service": "IOSurfaceRootUserClient",
+      "proven": ["24C65"],
+      "law": "IOConnectCallMethod marshaling enforces the selector-table dwords EXACTLY: sel-4 out struct must be the full 0xc68 cap (0x58 still rejects); sel-17 in struct 0x18 + exactly 1 asyncRef word; sel-18 sync struct-in 0x18 (shape-0); sel-13 out 0x28 zero-input; sel-15 scalar-in 2.",
+      "consequence": "Pre-validate every call form against the table before tapping; an all-zeros out-struct + 2c2 = marshaling refusal (handler never ran).",
+      "evidence": "p199 v5b/v6 12/23 out-size decode; the sel-17 asyncRef discovery (v2).",
+      "open": "full dword map in out/rc/IOSURFACE_UC_SELECTOR_TABLE_24C65.md"
+    },
+    {
+      "id": "iosurface.notify.registry-recipe",
+      "type": "call-sequence",
+      "service": "IOSurfaceRootUserClient",
+      "proven": ["24C65"],
+      "law": "The end-to-end notification recipe: (1) async sel-17 register (unique key, wake port + send right) x N nodes; (2) sel-4 attach {sid} out 0xc68 (populates clients[sid] — the notifyOne validation index); (3) sel-15 {sid,0} x pins (fires became-unused -> the ONLY fanout call site); (4) drain wake port: msgh_id 0x35, echo {key,sid} at msg+0x6c, five never-init G-words at msg+0x40..0x68.",
+      "consequence": "notifyOne validates clients[sid] at FANOUT time (not register time) — register-before-attach is legal and mandatory (see sync-poisons-async).",
+      "evidence": "RE: IOSURFACE_UC_SELECTOR_TABLE_24C65.md + verification; p199 v6/v7 taps.",
+      "open": "v8 pending — the decrement-loop receipt"
+    },
+    {
+      "id": "iosurface.notify.safety",
+      "type": "triage",
+      "service": "IOSurfaceRootUserClient",
+      "proven": ["24C65"],
+      "law": "notifyOne validation failure (id OOB / NULL clients[] slot) = benign skip (probe-safe). Panic fingerprints: brk 0xc472 = clients[] PAC tamper; brk 0xbffd = registry list-integrity corruption (also shared by IOMFB's swap list); brk 0xc471 = return-address PAC; panic 'Bad IOSurfaceClient' @IOSurfaceRootUserClient.cpp:1190 = identity-token mismatch (needs pre-existing corruption).",
+      "consequence": "A clean recipe cannot trip the panic modes; stage-B/C dangling-owner experiments interpret panics by this table.",
+      "evidence": "selector-table Q4 + verification; the IOMFB swap-list asserts (12/23 session)."
+    },
+    {
+      "id": "apfs.chflags-no-stick",
+      "type": "dead-route",
+      "service": "apfs",
+      "proven": ["24C65"],
+      "law": "chflags(path, 0x20 UF_COMPRESSED) returns SUCCESS but the flag does not persist (st_flags reads 0) and decmpfs never engages. setxattr and clone-of-plain also never set inode bit 0x20. No compressed source exists on any app-readable volume (2679-file hunt = 0 finds).",
+      "consequence": "The decmpfs 113910 read prong is DEAD from the iOS app sandbox (guard-absent residual stands as a report finding only).",
+      "evidence": "p126b v3 12/21 + the 24D diff (engage paths byte-identical)."
+    },
+    {
+      "id": "iosurface.registry.tenant-id-retake",
+      "type": "dead-route",
+      "service": "IOSurfaceRoot id registry",
+      "proven": ["24C65"],
+      "law": "Freed surface ids are re-taken by the system tenant near-instantly; a captured 'held id' almost always resolves to a LIVE foreign surface (the kernel owns its backing), not an interrogatable zombie. 12 rounds x 3 churn classes: zero field flips.",
+      "consequence": "The p198 zombie-reflection escalation is a low-yield lottery; the remaining lever is the r2gap knob (dead-id gap widening). The foreign-capture disclosure role is COMPLETE (11 exhibits banked).",
+      "evidence": "p198 v9 12/23 S2 interrogation."
+    },
+    {
+      "id": "panic.slide-law",
+      "type": "triage",
+      "service": "kernel",
+      "proven": ["23F77", "24C65-lineage"],
+      "law": "kslide = KernelCache-slide + 0x8000; for kext pc/lr use the KernelCache slide, NOT the kernel slide. far in the 0x0020000000 region = PAC auth failure, not a zeroed pointer.",
+      "consequence": "All .ips triage and stage-C panic decoding uses this table.",
+      "evidence": "long-standing corpus law (Q_A14_REMAP + §112)."
+    },
+    {
+      "id": "va.shift-laws",
+      "type": "triage",
+      "service": "kernelcache",
+      "proven": ["24C65->24D5036h"],
+      "law": "Function moves between builds are per-FAMILY: IOSurface notify +0xa48d0; ANE prewire +0xa3630; decmpfs individually relocated. Selector table re-encoded at 0xfffffe00083c0d00 in 24D (same 0x8050bcad encoding).",
+      "consequence": "Never copy VAs across builds; use offsets_cards/ shift laws + a function-signature verification.",
+      "evidence": "DIFF_24C65_24D5036h.md."
+    }
+  ]
+}
