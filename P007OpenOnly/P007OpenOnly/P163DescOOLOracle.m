@@ -23,6 +23,7 @@
 #import "LabDeviceProfile.h"
 #import "LabLocalTime.h"
 #import "LabLearn.h"
+#import "P007Board.h"
 
 #import <Foundation/Foundation.h>
 #import <mach/mach.h>
@@ -206,6 +207,17 @@ static void p163_drop_port(mach_port_t p) {
 
     L(@"=== VERDICT ===");    [LabLearn recordPath:@"p163" result:@"DESC-BAR-NORMALIZED"
                 evidence:@"forged type1 arrives type0 — validator wins, no OOL translation"];
+    /* v2 pointer tracking: the board accumulates the bar state as a typed
+       receipt per tap — the chain context (the board's receipts[] is what
+       the kptr-tracker and the p199 node+0x10 smash route read). */
+    [[P007Board shared] recordReceipt:@"ool_bar_normalized"
+                               detail:@"forged OOL descs normalized 4/4 shapes (low/kernlow/dis0) — "
+                                      "the port-NAME translation bar stands; crosses only with a "
+                                      "kernel-resident port write (p073 record / p199 node+0x10 smash). "
+                                      "OOL-PORT descs are name-handles, NOT kptrs — the 64-bit shape "
+                                      "of port_name|pad<<32 is discarded by the validator."
+                              artifact:@"p163_desc_ool_log.txt"
+                               source:@"p163"];
 
     L(@"control expected: send/recv 0, desc type=0. A forge case with send 0 and "
       @"a body error or received type=1 crosses the translation bar; a send "
