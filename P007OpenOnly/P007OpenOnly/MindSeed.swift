@@ -44,6 +44,9 @@ struct MindSeed: Codable {
     var receiptPayload: [String: String]  // {"msgh_id": "0x35", "g0": "0x..."}
     var verdict: String               // receipt | negative-named | negative-plain | crash
     var decode: String                // the one-line WHY — promotes into laws.json
+    // v2 additions (the HDCP-theory doc's recommendations, 12/23):
+    var crashClass: String            // graded: kernel-panic | userland-death | jetsam | watchdog | none
+    var bootBaselineHash: String      // sha256 over the ident+first-syslog-lines — the per-boot fingerprint for anomaly ranking
     // environment (the reward channel context)
     var thermalState: String
     var lowPowerMode: Bool
@@ -67,9 +70,35 @@ final class MindSeedCollector {
 
     var corpusURL: URL { seedsDir.appendingPathComponent("corpus.jsonl") }
 
+    /// v2: the boot baseline — a stable per-boot fingerprint from the
+    /// kernel's own identity sysctls + the process environment. Identical
+    /// values across taps of one boot, differing across boots = the
+    /// anomaly-ranking key (the theory doc's boot-sequence baseline).
+    static func bootBaselineHash() -> String {
+        var mib = [CTL_KERN, KERN_BOOTTIME]
+        var bt = timeval()
+        var sz = MemoryLayout<timeval>.stride
+        let bootOK = sysctl(&mib, 2, &bt, &sz, nil, 0) == 0
+        let parts: [String] = [
+            UIDevice.current.machine ?? "?",
+            ProcessInfo.processInfo.operatingSystemVersionString,
+            String(bootOK ? bt.tv_sec : 0),
+            String(ProcessInfo.processInfo.physicalMemory),
+            String(ProcessInfo.processInfo.activeProcessorCount),
+        ]
+        let joined = parts.joined(separator: "|")
+        // a cheap stable digest (djb2-xor over 4 lanes) — no CryptoKit dependency
+        var h1: UInt64 = 5381, h2: UInt64 = 52711, h3: UInt64 = 0x9e3779b97f4a7c15
+        for b in joined.utf8 {
+            h1 = (h1 &* 33) &+ UInt64(b)
+            h2 = (h2 &* 31) &+ UInt64(b)
+            h3 ^= (h3 << 13); h3 ^= (h3 >> 7); h3 ^= (h3 << 17); h3 &+= UInt64(b)
+        }
+        return String(format: "%016llx%016llx%016llx", h1, h2, h3)
+    }
+
     /// Capture the environment fields (public APIs only).
-    func environment() -> (thermal: String, lpm: Bool, battery: Float?, freeMB: Int?) {
-        let pi = ProcessInfo.processInfo
+    func environment() -> (thermal: String, lpm: Bool, battery: Float?, freeMB: Int?) {        let pi = ProcessInfo.processInfo
         let th: String
         switch pi.thermalState {
         case .nominal: th = "nominal"
@@ -128,6 +157,9 @@ final class MindSeedCollector {
                             receiptPayload: [:], verdict: "", decode: "",
                             thermalState: "", lowPowerMode: false, batteryLevel: nil,
                             availableMemoryMB: nil, notes: nil)
+        // v2: the graded crash class + the boot baseline hash (the theory-doc additions)
+        seed.crashClass = "none"
+        seed.bootBaselineHash = MindSeedCollector.bootBaselineHash()
         let env = environment()
         seed.thermalState = env.thermal
         seed.lowPowerMode = env.lpm
@@ -158,7 +190,12 @@ final class MindSeedCollector {
             if t.contains("shape=") && t.contains("-> kr=0") { seed.state["nodes"] = seed.state["nodes"].flatMap { "\((Int($0) ?? 0) + 1)" } ?? "1" }
             // verdict + decode
             if t.contains("hasKread=NO") { seed.verdict = seed.verdict.isEmpty ? "no-receipt" : seed.verdict }
-            if t.contains("panic") || t.contains("PANIC") { seed.verdict = "crash-class" }
+            if t.contains("panic") || t.contains("PANIC") { seed.verdict = "crash"; seed.crashClass = "kernel-panic" }
+            if t.contains("SIGBUS") || t.contains("SIGSEGV") || t.contains("SIGTRAP") {
+                if seed.crashClass == "none" { seed.crashClass = "userland-death" }
+            }
+            if t.contains("jetsam") { if seed.crashClass == "none" { seed.crashClass = "jetsam" } }
+            if t.contains("watchdog") { if seed.crashClass == "none" { seed.crashClass = "watchdog" } }
         }
         if seed.verdict.isEmpty { seed.verdict = seed.receipts.isEmpty ? "negative-plain" : "receipt" }
         seed.decode = decodeHint(probe: probe, verdict: seed.verdict, receipts: seed.receipts)
