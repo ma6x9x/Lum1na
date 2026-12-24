@@ -787,10 +787,28 @@ struct LogListSheet: View {
 
 private struct ArmorySheet: View {
     @Environment(\.dismiss) private var dismiss
+    @State private var p199mode = ArmGate.p199Mode()
+
+    private var p199binding: Binding<String> {
+        Binding(get: { p199mode }, set: { p199mode = ArmGate.setP199Mode($0) })
+    }
 
     var body: some View {
         NavigationStack {
             List {
+                Section(header: Text("P199 DANGLING-OWNER MODE"),
+                        footer: Text("Writes Documents/p199_mode.txt (the v10/v11 mode file, one at a time). OFF = the v9 default recipe. The next p199 tap runs the selected experiment: spray = the record-recycle band>0 chase; twosurf = the cross-process discriminator; solo1/solo0 = the transition attribution.")) {
+                    Picker("p199 mode", selection: p199binding) {
+                        Text("OFF — v9 recipe").tag("")
+                        Text("spray — recycle chase").tag("spray")
+                        Text("twosurf — 2-surface A/B").tag("twosurf")
+                        Text("solo1 — {sid,1} only").tag("solo1")
+                        Text("solo0 — {sid,0} only").tag("solo0")
+                    }
+                    Text("current: \(p199mode.isEmpty ? "OFF (v9 recipe)" : p199mode)")
+                        .font(.system(.caption, design: .rounded))
+                        .foregroundColor(.secondary)
+                }
                 Section(header: Text("ARMORY - ARM FILE GATES"),
                         footer: Text("Marker files in Documents. Presence-only; gates persist across boots. PANIC-POSSIBLE stages: one tap per fresh boot.")) {
                     ForEach(ArmGate.gates) { gate in

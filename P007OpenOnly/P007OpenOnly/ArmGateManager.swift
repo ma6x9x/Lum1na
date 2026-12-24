@@ -67,7 +67,41 @@ enum ArmGate {
         .init(file: "t8_race_arm.txt",
               title: "T8 aio->NECP race stage",
               note: "presence gate — arms the T8 (krw8) aio close-race + the same-CPU NECP battery (the 192-class reclaim). PANIC-POSSIBLE at the teardown's second put — fresh boot, ONE tap. Unarmed = the PANIC-FREE dry lane"),
+        .init(file: "p200_arm.txt",
+              title: "P200 sequencer S3 (recycle-capture)",
+              note: "presence gate — includes the p198 field-reflection capture roll in the p200 one-tap sequence. PANIC-POSSIBLE — p198's own arm file still governs its marker write"),
     ]
+
+    // MARK: the P199 mode selector (the v10/v11 mode FILE, one at a time)
+
+    /// The arm-file law for p199_mode.txt: the PROBE reads this content
+    /// (trimmed). Off = the file is removed (the v9 default recipe).
+    static func p199Mode() -> String {
+        let url = URL(fileURLWithPath: path("p199_mode.txt"))
+        guard let raw = try? String(contentsOf: url, encoding: .utf8) else { return "" }
+        let m = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return ["spray", "twosurf", "solo1", "solo0"].contains(m) ? m : ""
+    }
+
+    /// Write the mode file with the rig's F_FULLFSYNC provenance law.
+    /// Returns the mode now in force.
+    @discardableResult
+    static func setP199Mode(_ mode: String) -> String {
+        let p = URL(fileURLWithPath: path("p199_mode.txt"))
+        if mode.isEmpty {
+            try? FileManager.default.removeItem(at: p)
+            return ""
+        }
+        let body = mode + "\n"
+        if let data = body.data(using: .utf8) {
+            try? data.write(to: p, options: .atomic)
+            if let h = FileHandle(forWritingAtPath: p.path) {
+                _ = h.seekToEndOfFile()
+                try? h.close()
+            }
+        }
+        return mode
+    }
 
     static var documents: String {
         NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? ""
