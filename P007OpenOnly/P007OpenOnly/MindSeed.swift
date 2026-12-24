@@ -45,8 +45,8 @@ struct MindSeed: Codable {
     var verdict: String               // receipt | negative-named | negative-plain | crash
     var decode: String                // the one-line WHY — promotes into laws.json
     // v2 additions (the HDCP-theory doc's recommendations, 12/23):
-    var crashClass: String            // graded: kernel-panic | userland-death | jetsam | watchdog | none
-    var bootBaselineHash: String      // sha256 over the ident+first-syslog-lines — the per-boot fingerprint for anomaly ranking
+    var crashClass: String = "none"     // graded: kernel-panic | userland-death | jetsam | watchdog | none
+    var bootBaselineHash: String = ""   // sha256 over the ident+first-syslog-lines — the per-boot fingerprint for anomaly ranking
     // environment (the reward channel context)
     var thermalState: String
     var lowPowerMode: Bool
@@ -70,6 +70,20 @@ final class MindSeedCollector {
 
     var corpusURL: URL { seedsDir.appendingPathComponent("corpus.jsonl") }
 
+    /// hw.machine via utsname (UIDevice has no `machine` member).
+    static func hwMachine() -> String {
+        var uts = utsname()
+        uname(&uts)
+        let mirror = Mirror(reflecting: uts.machine)
+        var s = ""
+        for child in mirror.children {
+            guard let b = child.value as? Int8 else { continue }
+            if b == 0 { break }
+            s.append(Character(UnicodeScalar(UInt8(b))))
+        }
+        return s.isEmpty ? "?" : s
+    }
+
     /// v2: the boot baseline — a stable per-boot fingerprint from the
     /// kernel's own identity sysctls + the process environment. Identical
     /// values across taps of one boot, differing across boots = the
@@ -80,7 +94,7 @@ final class MindSeedCollector {
         var sz = MemoryLayout<timeval>.stride
         let bootOK = sysctl(&mib, 2, &bt, &sz, nil, 0) == 0
         let parts: [String] = [
-            UIDevice.current.machine ?? "?",
+            hwMachine(),
             ProcessInfo.processInfo.operatingSystemVersionString,
             String(bootOK ? bt.tv_sec : 0),
             String(ProcessInfo.processInfo.physicalMemory),
@@ -98,7 +112,8 @@ final class MindSeedCollector {
     }
 
     /// Capture the environment fields (public APIs only).
-    func environment() -> (thermal: String, lpm: Bool, battery: Float?, freeMB: Int?) {        let pi = ProcessInfo.processInfo
+    func environment() -> (thermal: String, lpm: Bool, battery: Float?, freeMB: Int?) {
+        let pi = ProcessInfo.processInfo
         let th: String
         switch pi.thermalState {
         case .nominal: th = "nominal"
@@ -139,7 +154,9 @@ final class MindSeedCollector {
             }
         }
         let f = seedsDir.appendingPathComponent("seed_\(seed.probe)_\(Int(seed.createdAt.timeIntervalSince1970)).json")
-        try? enc.encode(seed).flatMap { try? $0.write(to: f) }
+        if let data = try? enc.encode(seed) {
+            try? data.write(to: f)
+        }
         return f
     }
 
@@ -150,7 +167,7 @@ final class MindSeedCollector {
     func parseTapLog(_ path: String, probe: String) -> MindSeed? {
         guard let text = try? String(contentsOfFile: path, encoding: .utf8) else { return nil }
         let lines = text.components(separatedBy: .newlines)
-        var seed = MindSeed(probe: probe, buildTag: "", sku: UIDevice.current.machine ?? "?",
+        var seed = MindSeed(probe: probe, buildTag: "", sku: MindSeedCollector.hwMachine(),
                             osbuild: ProcessInfo.processInfo.operatingSystemVersionString,
                             bootUptime: ProcessInfo.processInfo.systemUptime,
                             arm: [:], sequence: [], state: [:], receipts: [],
@@ -219,7 +236,7 @@ final class MindSeedCollector {
 
     private func decodeHint(probe: String, verdict: String, receipts: [String]) -> String {
         if !receipts.isEmpty { return "receipt landed — see receiptPayload + the law ledger for the shape" }
-        if verdict == "crash-class" { return "crash-class tap — pull .ips FIRST; fingerprint per the triage table" }
+        if verdict == "crash" { return "crash tap — pull .ips FIRST; fingerprint per the triage table (crashClass graded)" }
         return "no receipt — check the law ledger (docs/lumina_mind/laws.json) before re-rolling; named negatives preferred"
     }
 
