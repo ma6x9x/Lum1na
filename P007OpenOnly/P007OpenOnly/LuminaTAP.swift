@@ -67,6 +67,7 @@ enum LuminaTAP {
         if let stop = blocked(id) { return LuminaLearn.observeParked(id: id, log: stop) }
         LuminaLearn.begin(id)
         LuminaLearn.prepare(id)
+        MindSeedCollector.shared.beginTest(id)   // v2.2: the per-test PRE seed (the audit fix + lifecycle)
         LabPanicSigDrain()   // v3 panic-PC ingest: score any pushed rows first
         // v3 individual-test mode: advisory input line (UCB1-ranked arm or
         // the documented cold-start hint). ADVISORY ONLY — nothing changes.
@@ -704,6 +705,8 @@ enum LuminaTAP {
         default:
             result = "unknown"
         }
-        return LuminaLearn.finish(id, log: advicePrefix + result)
+        let out = LuminaLearn.finish(id, log: advicePrefix + result)
+        MindSeedCollector.shared.endTest(id, logBody: advicePrefix + result)   // v2.2: the per-test POST seed
+        return out
     }
 }
