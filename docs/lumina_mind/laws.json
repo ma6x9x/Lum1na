@@ -174,6 +174,17 @@
       "law": "CVE-2026-84530 (p063, AIO kn_sdata leak) is LIVE on iOS 26.5 (23F77) — fixed only in 26.7/27. On 23F77 a SIGEV_KEVENT FIFO AIO knote (filter=-3) repeatedly leaks a kernel heap object pointer in kqext_sdata (device receipt 2026-12-25 22:42:21: sdata=0xffffffe0c5954880 across 4 kevent dumps pre/post completion, udata=0x4141414142424242). It is a kernel HEAP pointer (aio_workq_entry* class), NOT a kernel text/KASLR slide pointer.",
       "consequence": "On 23F77 use p063 as a deterministic kernel-heap pointer disclosure (aiming ingredient); do not subtract static_base or count sdata as KASLR slide. Still fixed-class on 24C65.",
       "evidence": "p84530_aio_kqueue_log.txt pulled via USB from iPhone13,2 23F77 2026-12-26 (p200 S1 22:42:21 run)."
+    },
+    {
+      "id": "mind.corpus-crashclass-needs-ips-join",
+      "type": "triage",
+      "service": "Lum1na Mind",
+      "proven": [
+        "23F77-usb-pull-2026-12-26"
+      ],
+      "law": "MindSeed v2.2 corpus on 23F77 labels 28 rows verdict=crash / crashClass=kernel-panic, while the device's own CrashReporter holds only 10 panic-full logs total (1 on 12/25). bootRestarted=true after ANY reboot (manual power cycle, battery, userland death) was being promoted into kernel-panic credit on the last logged probe.",
+      "consequence": "When training Lum1naMind reward policy from corpus.jsonl, NEVER treat crashClass=kernel-panic as ground truth without a timestamp/PC match to a pulled .ips file; prefer .ips-attested receipts and typed probe receipts over seed crash labels.",
+      "evidence": "USB pull mind_corpus_23F77_merged.jsonl (264 unique rows) vs 12_23F77_ips (10 panic-full logs; newest 2026-12-25-220422 MAF)."
     }
   ]
 }
