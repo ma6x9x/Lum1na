@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-25-decmpfs-magic-budget-p201",
+  "updated": "2026-12-25-149230-range-and-hwx-formats",
   "laws": [
     {
       "id": "iosurface.uc.sync-poisons-async",
@@ -139,6 +139,18 @@
       "law": "com.apple.decmpfs header u32 magic in memory must be 0x636d7066 (LE bytes 'fpmc'); 0x66706d63 is byte-swapped and NEVER engages (st_size stays fork size, pread plain/0). Inline type-1 verbatim xattr engages only inside the inline xattr budget (usize 512..3072 verified exact; usize >=3800 silently declines at chflags time: setxattr=0, chflags=0, yet UF_COMPRESSED is cleared). Type 1 = verbatim inline, type 3 = zlib inline (fails closed on cuts >=8B), type 11 = LZFSE bvxn stream inline (vulnerable builds return uninitialized VM free-list pages on truncated stream).",
       "consequence": "P126B v1-v3 type-1 PLAIN/gate-closed verdicts were contaminated by BOTH bad magic and 0x8000 inline size — re-test only with v4 (magic 0x636d7066, CLAIMED 2048). P126 type-4 used correct magic and is unaffected. LZFSE truncated-stream leak is fixed in 27.3 per Terminus (verify fixed-class on 24C65 via p201) and NOT listed as a 26.x fix -> test on iPhone 12 26.5 (23F77) for stale-stack KASLR leak.",
       "evidence": "Mac ctypes A/B runs 2026-12-25 (P201 dev log + note 296 §163); P126DecmpfsLeak.m line 70 uses 0x636D7066."
+    },
+    {
+      "id": "advisory.149230-fix-range-26-5-ve-27-3",
+      "type": "triage",
+      "service": "ANE/AVEVideoEncoder/kernel",
+      "proven": [
+        "23F77-advisory-range",
+        "24C65-advisory-range"
+      ],
+      "law": "Bugs listed in advisory 149230 (iOS 27.2, 2026-10-26) were fixed ONLY in 26.7.2 and 27.2: they are LIVE on iPhone 12 23F77 (26.5) and PATCHED on 17PM 24C65 (27.3.0). That includes ANE OOB writes CVE-2026-112696 & CVE-2026-84494, Kernel layout-leak CVE-2026-112665, AVE OOB read CVE-2026-112466, and AVE OOB write CVE-2026-112689. Also CVE-2026-64747 (fixed 26.6) is live on 26.5. CVE-2026-43748 prewire OOB is live on 23F77 and closed on 24C65 by kernel in+out<=255 gate.",
+      "consequence": "Never claim 112696/84494/probe.ane is an unpatched write on 24C65. Port KRW work to iPhone 12 23F77; reserve 24C65 for bounty (112477 residual) and fixed-class controls. Never label the 23F77 0x874c1fc/slide 0x22ab4000 panic as a 24C65 crash.",
+      "evidence": "note 269_ADVISORY_149230_TRIAGE.md lines 1-32; note 296 §164/§166 retractions; p189 on-device 24C65 validate=0."
     }
   ]
 }

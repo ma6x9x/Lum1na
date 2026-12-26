@@ -426,6 +426,44 @@ static NSString *p202_inspect_hwx(NSData *d) {
                 p202_log_error([NSString stringWithFormat:@"[S3 %@]", selName], he, L);
                 p202_safe_unload(client, hm, hopts, defaultQos);
             }
+
+            /* Third door: aned connection via connectionForLoadingModel:options: +
+             * XPC loadModel:sandboxExtension:options:qos:withReply: (Terminus's clone
+             * connection door). sandboxExtension = nil (works when path sits in an
+             * aned-trusted dir; for app-container path this call ALSO measures
+             * whether nil-extension is accepted or rejected with exact stage code). */
+            SEL fcSel = NSSelectorFromString(@"connectionForLoadingModel:options:");
+            if ([client respondsToSelector:fcSel]) {
+                id hm = ((id (*)(id, SEL, id, id))objc_msgSend)(ModelCls, NSSelectorFromString(@"modelAtURL:key:"), hu, [NSString stringWithFormat:@"p202-xpc-%u", (unsigned)time(NULL)]);
+                id conn = hm ? ((id (*)(id, SEL, id, id))objc_msgSend)(client, fcSel, hm, hopts) : nil;
+                SEL xlSel = NSSelectorFromString(@"loadModel:sandboxExtension:options:qos:withReply:");
+                L([NSString stringWithFormat:@"[S3-xpc] connectionForLoadingModel -> %@, responds to XPC loadModel:sandboxExtension: = %d", conn ?: @"<nil>", conn ? [conn respondsToSelector:xlSel] : 0]);
+                if (conn && [conn respondsToSelector:xlSel] && hm) {
+                    __block BOOL xok = NO; __block uint64_t xh = 0; __block NSError *xe = nil;
+                    dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+                    void (^reply)(BOOL, NSDictionary *, uint64_t, uint64_t, char, unsigned int, unsigned int, NSString *, NSError *) =
+                        ^(BOOL ok, NSDictionary *attrs, uint64_t hnd, uint64_t ihnd, char qd, unsigned int ni, unsigned int no, NSString *cid, NSError *err) {
+                            xok = ok; xh = hnd; xe = err;
+                            dispatch_semaphore_signal(sem);
+                        };
+                    @try {
+                        ((void (*)(id, SEL, id, id, NSDictionary *, unsigned int, id))objc_msgSend)(
+                            conn, xlSel, hm, nil, hopts, defaultQos, reply);
+                    } @catch (NSException *ex) {
+                        L([NSString stringWithFormat:@"[S3-xpc] threw %@", ex.reason ?: @"?"]);
+                        dispatch_semaphore_signal(sem);
+                    }
+                    long wr = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, 20 * NSEC_PER_SEC));
+                    if (wr != 0) L(@"[S3-xpc] timed out after 20s (no reply)");
+                    else {
+                        L([NSString stringWithFormat:@"[S3-xpc] loadModel:sandboxExtension:nil reply ok=%d handle=0x%llx", xok, (unsigned long long)xh]);
+                        p202_log_error(@"[S3-xpc]", xe, L);
+                    }
+                    p202_safe_unload(client, hm, hopts, defaultQos);
+                }
+            } else {
+                L(@"[S3-xpc] _ANEClient does not respond to connectionForLoadingModel:options: on this build");
+            }
         }
     } else {
         L(@"[S3] off (unarmed — S3 loads only UNMODIFIED HWX; set p202_arm.txt via Armory after reviewing S1/S2).");
