@@ -190,12 +190,12 @@ final class FileBrowser: ObservableObject {
         var current: [CChar] = []
         for c in buffer.prefix(n) {
             if c == 0 {
-                if !current.isEmpty { out.append(String(cString: current)); current = [] }
+                if !current.isEmpty { out.append(String(decoding: current.map { UInt8(bitPattern: $0) }, as: UTF8.self)); current = [] }
             } else {
                 current.append(c)
             }
         }
-        if !current.isEmpty { out.append(String(cString: current)) }
+        if !current.isEmpty { out.append(String(decoding: current.map { UInt8(bitPattern: $0) }, as: UTF8.self)) }
         return out
     }
 

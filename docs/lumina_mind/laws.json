@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-25-149230-range-and-hwx-formats",
+  "updated": "2026-12-26-usb-pull-p063-p198-laws",
   "laws": [
     {
       "id": "iosurface.uc.sync-poisons-async",
@@ -151,6 +151,29 @@
       "law": "Bugs listed in advisory 149230 (iOS 27.2, 2026-10-26) were fixed ONLY in 26.7.2 and 27.2: they are LIVE on iPhone 12 23F77 (26.5) and PATCHED on 17PM 24C65 (27.3.0). That includes ANE OOB writes CVE-2026-112696 & CVE-2026-84494, Kernel layout-leak CVE-2026-112665, AVE OOB read CVE-2026-112466, and AVE OOB write CVE-2026-112689. Also CVE-2026-64747 (fixed 26.6) is live on 26.5. CVE-2026-43748 prewire OOB is live on 23F77 and closed on 24C65 by kernel in+out<=255 gate.",
       "consequence": "Never claim 112696/84494/probe.ane is an unpatched write on 24C65. Port KRW work to iPhone 12 23F77; reserve 24C65 for bounty (112477 residual) and fixed-class controls. Never label the 23F77 0x874c1fc/slide 0x22ab4000 panic as a 24C65 crash.",
       "evidence": "note 269_ADVISORY_149230_TRIAGE.md lines 1-32; note 296 §164/§166 retractions; p189 on-device 24C65 validate=0."
+    },
+    {
+      "id": "p198.self-marker-not-foreign",
+      "type": "triage",
+      "service": "IOSurface",
+      "proven": [
+        "23F77",
+        "p198-v1-v3-instrumentation"
+      ],
+      "law": "P198_MARKER = 0xD00DCAFEF00D1984ull is OUR OWN P198 marker written into fb at P198ZombieFieldReflect.m line ~567. Any p198 'FOREIGN-LIVE RECYCLE' or p200 S3 'foreign-live-recognised=yes' or pixel[0]=0xd00dcafef00d1984 with q2==P198_MARKER is a SELF-marker buffer re-resolution, NOT another task's live surface. p198_foreign_*.bin files carrying that constant are proof of our own marker, not foreign content.",
+      "consequence": "Never promote p198 FOREIGN-LIVE RECYCLE labels from pre-fix builds into foreign-write or KRW claims in corpus/reports. v4 gates foreign label on q2 != P198_MARKER and p200 records ambiguous captures honestly.",
+      "evidence": "iPhone12 USB pull 2026-12-26: p198_fieldreflect_log.txt, p198_foreign_171.bin (only 8 nonzero bytes = P198_MARKER), P198ZombieFieldReflect.m:157,567."
+    },
+    {
+      "id": "p063.aio-kn-sdata-heap-leak-23f77",
+      "type": "lane",
+      "service": "kqueue/AIO (EVFILT kn_sdata)",
+      "proven": [
+        "23F77"
+      ],
+      "law": "CVE-2026-84530 (p063, AIO kn_sdata leak) is LIVE on iOS 26.5 (23F77) — fixed only in 26.7/27. On 23F77 a SIGEV_KEVENT FIFO AIO knote (filter=-3) repeatedly leaks a kernel heap object pointer in kqext_sdata (device receipt 2026-12-25 22:42:21: sdata=0xffffffe0c5954880 across 4 kevent dumps pre/post completion, udata=0x4141414142424242). It is a kernel HEAP pointer (aio_workq_entry* class), NOT a kernel text/KASLR slide pointer.",
+      "consequence": "On 23F77 use p063 as a deterministic kernel-heap pointer disclosure (aiming ingredient); do not subtract static_base or count sdata as KASLR slide. Still fixed-class on 24C65.",
+      "evidence": "p84530_aio_kqueue_log.txt pulled via USB from iPhone13,2 23F77 2026-12-26 (p200 S1 22:42:21 run)."
     }
   ]
 }

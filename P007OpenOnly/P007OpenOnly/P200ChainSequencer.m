@@ -126,9 +126,11 @@ static void L(NSString *s) {
            cap ? @"YES" : @"no", (rf.location != NSNotFound) ? @"yes" : @"no",
            cap ? @"*pull the capture-time dump + the bin; the marker-write discriminator is p198's own next step*"
                : @"no capture this roll (re-tap re-rolls)"]);
-        if (cap) [verdict setString:@"KRW: NOT ACHIEVED but the recycle-capture LANDED — pull p198_foreign_*.bin + the capture-time dump NOW; "];
+        BOOL foreignLabel = (rf.location != NSNotFound);
+        if (foreignLabel) [verdict appendString:@"S3 p198 reported strict foreign-label (still requires cross-process verify); "];
+        else if (cap) [verdict appendString:@"S3 p198 capture roll held an ambiguous/self-marker capture (NOT proven foreign — hasKread NO); "];
         [[P007Board shared] recordReceipt:@"p200_s3_recycle"
-                                   detail:cap ? @"recycle-capture landed in the sequencer roll" : @"no capture this roll"
+                                   detail:foreignLabel ? @"p198 strict foreign label emitted (unverified cross-process)" : (cap ? @"p198 ambiguous capture (self-marker/dims gate — not claimed foreign)" : @"no capture this roll")
                                   artifact:@"p200_chain_log.txt"
                                    source:@"p200"];
     } else {

@@ -268,52 +268,64 @@ final class MindSeedCollector {
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
         var rows: [MindSeed] = []
+        /* v2.3 crash fix (23F77 .ips 12/25 21:59:12 & 22:09:19): v2.2's
+           s.index(j, offsetBy: String(describing: obj).count) computed pos with
+           a multi-thousand-char struct debug length BEFORE the real pos update
+           -> out-of-bounds String index assertion SIGTRAP. Also first-"}"
+           truncated nested dicts so valid rows failed decode, and repairCorpus
+           overwrote corpus.jsonl dropping them.
+           Now: scan UTF8 BYTES with depth+quote state (pure array indices, never
+           String.Index offset math) so each COMPLETE top-level {...} object on a
+           line (including glued objects and nested dictionaries) is decoded. */
         for line in text.components(separatedBy: "\n") {
-            let s = line.trimmingCharacters(in: .whitespaces)
-            if s.isEmpty { continue }
-            var pos = s.startIndex
-            while pos < s.endIndex, let j = s[pos...].firstIndex(of: "{") {
-                let sub = String(s[j...])
-                if let d = sub.data(using: .utf8) {
-                    do {
-                        let obj = try dec.decode(MindSeed.self, from: d)
-                        rows.append(obj)
-                        pos = s.index(j, offsetBy: (String(describing: obj).count)) // advance; exact end not needed
-                        pos = s.index(after: j)
-                        // fast-path: find the next '{' after the first '}' of this object
-                        if let close = sub.firstIndex(of: "}") { pos = s.index(j, offsetBy: sub.distance(from: sub.startIndex, to: close) + 1) }
-                        continue
-                    } catch {
-                        // decode failed — advance one brace and retry (glued tail)
-                        pos = s.index(after: j)
-                        continue
+            let bytes = Array(line.utf8)
+            let n = bytes.count
+            var i = 0
+            while i < n {
+                if bytes[i] != 0x7B { i += 1; continue }   // '{'
+                var depth = 0
+                var inStr = false
+                var escaped = false
+                var j = i
+                var matchedEnd: Int? = nil
+                while j < n {
+                    let b = bytes[j]
+                    if inStr {
+                        if escaped { escaped = false }
+                        else if b == 0x5C { escaped = true } // backslash
+                        else if b == 0x22 { inStr = false }  // '"'
+                    } else {
+                        if b == 0x22 { inStr = true }
+                        else if b == 0x7B { depth += 1 }
+                        else if b == 0x7D {
+                            depth -= 1
+                            if depth == 0 { matchedEnd = j; break }
+                        }
                     }
-                } else {
-                    pos = s.index(after: j)
+                    j += 1
                 }
+                guard let end = matchedEnd, end > i else { break }
+                let d = Data(bytes[i...end])
+                if let obj = try? dec.decode(MindSeed.self, from: d) {
+                    rows.append(obj)
+                }
+                i = end + 1
             }
         }
         return rows
     }
 
-    /// Rewrite the corpus cleanly (drops the glued-line artifact) and
-    /// print the repair if anything was fixed.
+    /// v2.3: NON-DESTRUCTIVE report. Never atomically overwrites corpus.jsonl
+    /// (that both raced append-only FileHandle writes and deleted valid rows
+    /// that the old first-'}' reader failed to decode). Original evidence stays
+    /// intact; readCorpus above recovers complete objects on demand.
     @discardableResult
     func repairCorpus() -> String {
         let rows = MindSeedCollector.readCorpus(from: corpusURL)
-        if rows.isEmpty { return "" }
-        let enc = JSONEncoder()
-        enc.dateEncodingStrategy = .iso8601
-        var body = ""
-        for s in rows {
-            if let line = (try? enc.encode(s)).flatMap({ String(data: $0, encoding: .utf8) }) {
-                body += line + "\n"
-            }
-        }
-        let before = (try? String(contentsOf: corpusURL, encoding: .utf8)) ?? ""
-        guard body != before, let data = body.data(using: .utf8) else { return "" }
-        try? data.write(to: corpusURL, options: .atomic)
-        return "  repair: corpus rewritten clean (\(rows.count) rows) — the torn/glued lines are gone"
+        let raw = (try? String(contentsOf: corpusURL, encoding: .utf8)) ?? ""
+        let rawNonEmpty = raw.split(separator: "\n").filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.count
+        if rawNonEmpty <= rows.count { return "  corpus check: \(rows.count) complete rows across \(rawNonEmpty) non-empty lines (append-only preserved)" }
+        return "  corpus check: \(rows.count) complete JSON rows decoded from \(rawNonEmpty) lines (partial/torn lines left untouched — originals preserved, no auto-rewrite)"
     }
 
     // MARK: - The per-test lifecycle (the user's feature)

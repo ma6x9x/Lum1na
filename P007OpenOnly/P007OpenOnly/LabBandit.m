@@ -57,10 +57,43 @@ static uint64_t labb_boot_id(void) {
     return 0;
 }
 
+/* Deep, isolated JSON-safe snapshot taken while holding g_labbLock. Ensures
+   NSJSONSerialization never enumerates a nested collection that another writer
+   might touch and never passes a non-NSString key to _convertJSONString. */
+static id labb_json_safe(id obj, int depth) {
+    if (depth > 12 || !obj) return @[];
+    if ([obj isKindOfClass:[NSString class]]) return [NSString stringWithString:(NSString *)obj];
+    if ([obj isKindOfClass:[NSNumber class]]) {
+        NSNumber *n = (NSNumber *)obj;
+        /* guard NaN/Inf (not valid JSON) */
+        double dv = [n doubleValue];
+        if (isnan(dv) || isinf(dv)) return @0;
+        return @([n doubleValue]) ?: @0;
+    }
+    if ([obj isKindOfClass:[NSNull class]]) return [NSNull null];
+    if ([obj isKindOfClass:[NSDictionary class]]) {
+        NSMutableDictionary *out = [NSMutableDictionary dictionaryWithCapacity:[(NSDictionary *)obj count]];
+        [(NSDictionary *)obj enumerateKeysAndObjectsUsingBlock:^(id k, id v, BOOL *stop) {
+            NSString *ks = [k isKindOfClass:[NSString class]] ? (NSString *)k : [k description];
+            if (!ks) ks = @"?";
+            id sv = labb_json_safe(v, depth + 1);
+            out[ks] = sv ?: [NSNull null];
+        }];
+        return [NSDictionary dictionaryWithDictionary:out];
+    }
+    if ([obj isKindOfClass:[NSArray class]]) {
+        NSMutableArray *out = [NSMutableArray arrayWithCapacity:[(NSArray *)obj count]];
+        for (id v in (NSArray *)obj) [out addObject:labb_json_safe(v, depth + 1) ?: [NSNull null]];
+        return [NSArray arrayWithArray:out];
+    }
+    return [[obj description] ?: @"?" copy];
+}
+
 /* POSIX f_fullsync on the json after the atomic write — the p099 law. */
 static BOOL labb_save_locked(NSMutableDictionary *doc) {
     if (!g_labbPath) return NO;
-    NSData *out = [NSJSONSerialization dataWithJSONObject:doc
+    id snap = labb_json_safe(doc, 0);
+    NSData *out = [NSJSONSerialization dataWithJSONObject:snap
                                                   options:NSJSONWritingSortedKeys
                                                     error:nil];
     if (!out || ![out writeToFile:g_labbPath options:NSDataWritingAtomic error:nil])
@@ -500,14 +533,14 @@ void LabBanditNote(const char *domain, const char *note) {
     NSMutableArray *h = labb_mut(dom[@"history"], [NSMutableArray class],
                                  [NSMutableArray array]);
     dom[@"history"] = h;
-    dom[@"last_note"] = (note && *note)
-        ? [NSString stringWithUTF8String:note] : [NSNull null];
+    NSString *ns = (note && *note) ? ([NSString stringWithUTF8String:note] ?: @"") : nil;
+    dom[@"last_note"] = ns ?: (id)[NSNull null];
     if (h.count && note && *note) {
         NSMutableDictionary *last =
             labb_mut(h.lastObject, [NSMutableDictionary class],
                      [NSMutableDictionary dictionary]);
         h[h.count - 1] = last;
-        last[@"note"] = [NSString stringWithUTF8String:note];
+        last[@"note"] = [NSString stringWithUTF8String:note] ?: @"";
     }
     (void)labb_save_locked(doc);
     os_unfair_lock_unlock(&g_labbLock);

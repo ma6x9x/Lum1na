@@ -594,7 +594,14 @@ static void *p198_r4(void *u) {
         }
         /* a fresh lookup with plausible-but-foreign dims = ANOTHER TASK's live
            surface under our id: the cross-process object-access receipt. */
-        if (have_f2f && (f2f.w != 64 || f2f.h != 64 || f2f.bpr != 256 || f2f.alloc != 16384)
+        /* v4 honesty fix (23F77 12/25 22:42 receipt decode): q2 == P198_MARKER
+           means OUR OWN marker written at *w above is STILL VISIBLE in b2 — that
+           is our own buffer/rebind, never another task's live surface proof.
+           Old code hit this branch when f2f dims differed and printed
+           FOREIGN-LIVE RECYCLE + a dump whose first qword was P198_MARKER. */
+        if (q2 == P198_MARKER) {
+            L([NSString stringWithFormat:@"  SELF-MARKER CHECK: fresh-lookup base shows OUR P198_MARKER — own shared/recycled buffer (not foreign-live). dims w=%lu h=%lu bpr=%lu", (unsigned long)f2f.w, (unsigned long)f2f.h, (unsigned long)f2f.bpr]);
+        } else if (have_f2f && (f2f.w != 64 || f2f.h != 64 || f2f.bpr != 256 || f2f.alloc != 16384)
             && f2f.w <= 16384 && f2f.h <= 16384 && f2f.bpr <= 0x10000 && f2f.alloc <= 0x10000000ull) {
             L(@"  *** FOREIGN-LIVE RECYCLE: fresh lookup reflects dims that are NOT ours — "
               @"another task's surface is reachable under our id. Proof dump: ***");
