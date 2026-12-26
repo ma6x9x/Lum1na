@@ -73,6 +73,9 @@ enum ArmGate {
         .init(file: "p201_arm.txt",
               title: "P201 stack-park groom (Stage B)",
               note: "presence gate — runs the bounded kernel-stack park/release groom (4 x 256 threads) between type-11 stale-page read bursts. Unarmed still runs Stage E engage control + Stage A raw bursts. Kill switch p201_noarm.txt"),
+        .init(file: "p202_arm.txt",
+              title: "P202 S3 unmodified-HWX load",
+              note: "presence gate — loads an UNMODIFIED .hwx (Documents/p202_model.hwx or the p202_apple_model.hwx copy minted in S1) via PreCompiled loadModel options and logs _ANEErrorLoadStage. No plane patching in v1. Kill switch p202_noarm.txt"),
     ]
 
     // MARK: the P199 mode selector (the v10/v11 mode FILE, one at a time)
