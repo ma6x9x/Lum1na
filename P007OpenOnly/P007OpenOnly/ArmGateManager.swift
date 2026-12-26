@@ -70,6 +70,9 @@ enum ArmGate {
         .init(file: "p200_arm.txt",
               title: "P200 sequencer S3 (recycle-capture)",
               note: "presence gate — includes the p198 field-reflection capture roll in the p200 one-tap sequence. PANIC-POSSIBLE — p198's own arm file still governs its marker write"),
+        .init(file: "p201_arm.txt",
+              title: "P201 stack-park groom (Stage B)",
+              note: "presence gate — runs the bounded kernel-stack park/release groom (4 x 256 threads) between type-11 stale-page read bursts. Unarmed still runs Stage E engage control + Stage A raw bursts. Kill switch p201_noarm.txt"),
     ]
 
     // MARK: the P199 mode selector (the v10/v11 mode FILE, one at a time)

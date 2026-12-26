@@ -64,10 +64,21 @@
 
 /* clonefile is declared in sys/attr.h on the iOS SDK — no extern needed */
 
-#define P126B_BUILD   @"p126b-decmpfs-engage-v3-chflags"
-#define P126B_MAGIC   0x66706d63   /* 'cmpf' */
+#define P126B_BUILD   @"p126b-decmpfs-engage-v4-magicfix"
+/* v4 magic fix (12/25): 0x636d7066 stores LE bytes 66 70 6d 63 = ASCII 'fpmc'.
+ * v1-v3 used 0x66706d63 -> memory bytes 63 6d 70 66 ('cmpf' reversed) = WRONG
+ * magic, so decmpfs never engaged on our crafted xattrs (on macOS 15.7.8 A/B:
+ * 0x636d7066 engages -> st_size=usize, pread works; 0x66706d63 leaves st_size=0
+ * and pread=0). P126's type-4 seed used 0x636d7066 and is unaffected; P126B's
+ * v1-v3 type-1 engage/PLAIN verdicts must be re-run under this fixed magic. */
+#define P126B_MAGIC   0x636d7066   /* LE memory bytes 'fpmc' (verified empirically) */
 #define P126B_FILE_SZ 0x8000
-#define P126B_CLAIMED 0x8000       /* R1-R4: honest claim == payload size */
+/* v4 inline-size fix: type-1 verbatim xattr must fit APFS's inline xattr budget.
+ * Measured on macOS 15.7.8 (12/25): usize 512..3072 engage (UF_COMPRESSED stays,
+ * st_size==usize, xattr payload served); usize >=3800 silently declines at
+ * chflags time (setxattr=0, chflags=0, yet UF_COMPRESSED is cleared and st_size
+ * stays fork size). P126B's old 0x8000 (32768B) was far past that budget. */
+#define P126B_CLAIMED 2048         /* R1-R4: inline-safe honest claim == payload size */
 #define P126B_BIG     0x100000     /* R5: the claimed/expanded size */
 
 static int g_fd = -1;

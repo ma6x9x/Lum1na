@@ -176,6 +176,7 @@ enum LuminaTAP {
         case "p198":        result = P198ZombieFieldReflect.tap()
         case "p199":        result = P199DanglingOwner.tap()
         case "p200", "chain": result = P200ChainSequencer.tap()
+        case "p201":        result = P201LzfseStalePage.tap()
         case "mindseed":    result = MindSeedCollector.shared.harvestTapLogs()
         case "p126b":       result = P126BDecmpfsEngage.tap()
         case "p187":        result = P187TargetHolder.tap()

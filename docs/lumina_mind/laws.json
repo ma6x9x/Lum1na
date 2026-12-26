@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-23-dual-half-decode",
+  "updated": "2026-12-25-decmpfs-magic-budget-p201",
   "laws": [
     {
       "id": "iosurface.uc.sync-poisons-async",
@@ -21,7 +21,7 @@
       "proven": [
         "24C65"
       ],
-      "law": "DECODED (24C65, gate 0xfffffe000a3c3e44): client+0x90 packs TWO 32-bit counters. sel-15 scalar1=dir: dir=0 decrements the LOWER half, dir=1 the UPPER half; both saturate at 0; the gate returns 1 ONLY when the target half was exactly 1 (the 1->0 transition). The trigger 0xfffffe000a3ba3fc(surface, dir) \u2014 and thus the ONLY fanout call site \u2014 runs ONLY on a transition. Both halves decrement; they are different counters, not inc/dec.",
+      "law": "DECODED (24C65, gate 0xfffffe000a3c3e44): client+0x90 packs TWO 32-bit counters. sel-15 scalar1=dir: dir=0 decrements the LOWER half, dir=1 the UPPER half; both saturate at 0; the gate returns 1 ONLY when the target half was exactly 1 (the 1->0 transition). The trigger 0xfffffe000a3ba3fc(surface, dir) — and thus the ONLY fanout call site — runs ONLY on a transition. Both halves decrement; they are different counters, not inc/dec.",
       "consequence": "v8's six {sid,0} calls worked the lower half, which was never exactly 1 (gate returned 0; handler still returns kr=0 so kr cannot distinguish). PREDICTION (v9): the sel-4 attach pins the UPPER half to 1 -> the FIRST sel-15 {sid,1} call transitions -> trigger -> fanout -> msgh_id 0x35.",
       "evidence": "disasm 12/23: gate CAS loop quoted; p199 v8 refutation; RE IOSURFACE_UC_SELECTOR_TABLE Q3.",
       "open": "v9 confirms; then decode what initializes each half (the IOSurfaceClient ctor's +0x90 init) and the surface-level mirror at PAC(surface+0x178)+0x18"
@@ -45,10 +45,10 @@
       "proven": [
         "24C65"
       ],
-      "law": "The end-to-end notification recipe: (1) async sel-17 register (unique key, wake port + send right) x N nodes; (2) sel-4 attach {sid} out 0xc68 (populates clients[sid] \u2014 the notifyOne validation index); (3) sel-15 {sid,0} x pins (fires became-unused -> the ONLY fanout call site); (4) drain wake port: msgh_id 0x35, echo {key,sid} at msg+0x6c, five never-init G-words at msg+0x40..0x68.",
-      "consequence": "notifyOne validates clients[sid] at FANOUT time (not register time) \u2014 register-before-attach is legal and mandatory (see sync-poisons-async).",
+      "law": "The end-to-end notification recipe: (1) async sel-17 register (unique key, wake port + send right) x N nodes; (2) sel-4 attach {sid} out 0xc68 (populates clients[sid] — the notifyOne validation index); (3) sel-15 {sid,0} x pins (fires became-unused -> the ONLY fanout call site); (4) drain wake port: msgh_id 0x35, echo {key,sid} at msg+0x6c, five never-init G-words at msg+0x40..0x68.",
+      "consequence": "notifyOne validates clients[sid] at FANOUT time (not register time) — register-before-attach is legal and mandatory (see sync-poisons-async).",
       "evidence": "RE: IOSURFACE_UC_SELECTOR_TABLE_24C65.md + verification; p199 v6/v7 taps.",
-      "open": "v8 pending \u2014 the decrement-loop receipt"
+      "open": "v8 pending — the decrement-loop receipt"
     },
     {
       "id": "iosurface.notify.safety",
@@ -93,7 +93,7 @@
       ],
       "law": "kslide = KernelCache-slide + 0x8000; for kext pc/lr use the KernelCache slide, NOT the kernel slide. far in the 0x0020000000 region = PAC auth failure, not a zeroed pointer.",
       "consequence": "All .ips triage and stage-C panic decoding uses this table.",
-      "evidence": "long-standing corpus law (Q_A14_REMAP + \u00a7112)."
+      "evidence": "long-standing corpus law (Q_A14_REMAP + §112)."
     },
     {
       "id": "va.shift-laws",
@@ -105,6 +105,40 @@
       "law": "Function moves between builds are per-FAMILY: IOSurface notify +0xa48d0; ANE prewire +0xa3630; decmpfs individually relocated. Selector table re-encoded at 0xfffffe00083c0d00 in 24D (same 0x8050bcad encoding).",
       "consequence": "Never copy VAs across builds; use offsets_cards/ shift laws + a function-signature verification.",
       "evidence": "DIFF_24C65_24D5036h.md."
+    },
+    {
+      "id": "iosurface.q2-edid-oob-bounded-negative",
+      "type": "triage",
+      "service": "IOAVFamily/DisplayID",
+      "proven": [
+        "24C65"
+      ],
+      "law": "Q2 (IOAV EDID/DisplayID OOB candidate) is a bounded end-to-end honest negative on 24C65. Dongle purchase cancelled; crossbar/HDCP-session EDID prongs parked.",
+      "consequence": "Do not spend rig taps re-chasing Q2 without a new EDID/DisplayID ingress; record negative verdict in corpus.",
+      "evidence": "note 296 Q2 audit + summary decision (§157-§159 era)."
+    },
+    {
+      "id": "iosurface.p199-transition-sid0-lower",
+      "type": "lane",
+      "service": "IOSurfaceRoot",
+      "proven": [
+        "24C65"
+      ],
+      "law": "p199 fanout receipt transition lives in sel-15 {sid,0} (lower half): solo1 ({sid,1} only x6, attached, both purgeable arms set) = 0 receipts, while 19+ dual-direction taps all produced receipts. client-info q0 is a SELF-record (per-surface own mapping), twosurf closed cross-process claim negative.",
+      "consequence": "Attribute via Armory mode solo0 (expect positive) not dual-half decode; do not claim cross-process client-info capture from q0.",
+      "evidence": "p199 solo1 log 2026-12-25 + twosurf A/B log (note 296 §157-§159 follow-ups)."
+    },
+    {
+      "id": "decmpfs.inline-xattr-magic-and-budget",
+      "type": "law",
+      "service": "APFS/decmpfs/AppleFSCompression",
+      "proven": [
+        "macOS-15.7.8-empirical",
+        "24C65-P126-magic-confirmed"
+      ],
+      "law": "com.apple.decmpfs header u32 magic in memory must be 0x636d7066 (LE bytes 'fpmc'); 0x66706d63 is byte-swapped and NEVER engages (st_size stays fork size, pread plain/0). Inline type-1 verbatim xattr engages only inside the inline xattr budget (usize 512..3072 verified exact; usize >=3800 silently declines at chflags time: setxattr=0, chflags=0, yet UF_COMPRESSED is cleared). Type 1 = verbatim inline, type 3 = zlib inline (fails closed on cuts >=8B), type 11 = LZFSE bvxn stream inline (vulnerable builds return uninitialized VM free-list pages on truncated stream).",
+      "consequence": "P126B v1-v3 type-1 PLAIN/gate-closed verdicts were contaminated by BOTH bad magic and 0x8000 inline size — re-test only with v4 (magic 0x636d7066, CLAIMED 2048). P126 type-4 used correct magic and is unaffected. LZFSE truncated-stream leak is fixed in 27.3 per Terminus (verify fixed-class on 24C65 via p201) and NOT listed as a 26.x fix -> test on iPhone 12 26.5 (23F77) for stale-stack KASLR leak.",
+      "evidence": "Mac ctypes A/B runs 2026-12-25 (P201 dev log + note 296 §163); P126DecmpfsLeak.m line 70 uses 0x636D7066."
     }
   ]
 }
