@@ -185,6 +185,18 @@
       "law": "MindSeed v2.2 corpus on 23F77 labels 28 rows verdict=crash / crashClass=kernel-panic, while the device's own CrashReporter holds only 10 panic-full logs total (1 on 12/25). bootRestarted=true after ANY reboot (manual power cycle, battery, userland death) was being promoted into kernel-panic credit on the last logged probe.",
       "consequence": "When training Lum1naMind reward policy from corpus.jsonl, NEVER treat crashClass=kernel-panic as ground truth without a timestamp/PC match to a pulled .ips file; prefer .ips-attested receipts and typed probe receipts over seed crash labels.",
       "evidence": "USB pull mind_corpus_23F77_merged.jsonl (264 unique rows) vs 12_23F77_ips (10 panic-full logs; newest 2026-12-25-220422 MAF)."
+    },
+    {
+      "id": "usbliter8.11pm-d431-board-signing-and-pwn",
+      "type": "law",
+      "service": "BootROM/usbliter8/Liter8",
+      "proven": [
+        "iPhone12,5-T8030-local-audit",
+        "2026-12-26-api.ipsw.me"
+      ],
+      "law": "11 Pro Max research rig = iPhone12,5 A13/T8030, activation-locked, ECID 6866072373854254; IPSW board class is d431ap (D431AP, iBSS.d431, DeviceTree.d431ap) — 'd423ap' in old notes is a typo. usbliter8 BootROM DWC2 bug only pwns A12/A13 (never A14/A19); Pico must be RP2350 for A13 (Pico 2 / Waveshare RP2350-USB-A). PWN flow: DFU on Mac -> replug into Pico -> after green steady LED unplug phone back to Mac directly -> verify serial PWND:[usbliter8]. Signing law (verified 2026-12-26): 27.3.1 (24C101) is SIGNED so Liter8 CFW restore can fetch APTicket and saves apticket.im4m for future tethered boots; 26.5 (23F77) is UNSIGNED so no restore CFW via TSS (tss_proxy cannot forge Apple signatures) — 26.5 on 11PM only via non-restore PWN-DFU tethered boot of patched boot chain + 26.5 ramdisk.",
+      "consequence": "Never target A14 iPhone12 or A19 iPhone18,2 with usbliter8; never use work-26.5_d423 iBEC.raw (it is a byte-identical copy of iBSS.raw). Use A13 twin for KDP/root-SSH kernel logic/IOSurface witness on matching XNU builds (26.5 xnu-12377.122.4~1 and H11 ANE kext same 977752B size; 27.3.1 xnu-13432.62.1~10 and IOSurface 216948B same size), verifying field offsets on target KC.",
+      "evidence": "note 296 §170; ~/.claude/skills/ios-xnu-hunt/SKILL.md addendum; Liter8 built at ~/Documents/ios-xnu-hunt/liter8/Liter8/.build/release/liter8."
     }
   ]
 }
