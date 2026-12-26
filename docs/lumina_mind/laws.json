@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-26-usb-pull-p063-p198-laws",
+  "updated": "2026-12-26-p201-v4-ios-branch-gate",
   "laws": [
     {
       "id": "iosurface.uc.sync-poisons-async",
@@ -197,6 +197,19 @@
       "law": "11 Pro Max research rig = iPhone12,5 A13/T8030, activation-locked, ECID 6866072373854254; IPSW board class is d431ap (D431AP, iBSS.d431, DeviceTree.d431ap) — 'd423ap' in old notes is a typo. usbliter8 BootROM DWC2 bug only pwns A12/A13 (never A14/A19); Pico must be RP2350 for A13 (Pico 2 / Waveshare RP2350-USB-A). PWN flow: DFU on Mac -> replug into Pico -> after green steady LED unplug phone back to Mac directly -> verify serial PWND:[usbliter8]. Signing law (verified 2026-12-26): 27.3.1 (24C101) is SIGNED so Liter8 CFW restore can fetch APTicket and saves apticket.im4m for future tethered boots; 26.5 (23F77) is UNSIGNED so no restore CFW via TSS (tss_proxy cannot forge Apple signatures) — 26.5 on 11PM only via non-restore PWN-DFU tethered boot of patched boot chain + 26.5 ramdisk.",
       "consequence": "Never target A14 iPhone12 or A19 iPhone18,2 with usbliter8; never use work-26.5_d423 iBEC.raw (it is a byte-identical copy of iBSS.raw). Use A13 twin for KDP/root-SSH kernel logic/IOSurface witness on matching XNU builds (26.5 xnu-12377.122.4~1 and H11 ANE kext same 977752B size; 27.3.1 xnu-13432.62.1~10 and IOSurface 216948B same size), verifying field offsets on target KC.",
       "evidence": "note 296 §170; ~/.claude/skills/ios-xnu-hunt/SKILL.md addendum; Liter8 built at ~/Documents/ios-xnu-hunt/liter8/Liter8/.build/release/liter8."
+    },
+    {
+      "id": "p201.v4-armed-freeze-was-self-recursion-ios-branch-gate",
+      "type": "law",
+      "service": "P201 decmpfs-LZFSE stale-page leak / lab compile gates",
+      "proven": [
+        "iPad8,7-23H30-armed-v3-device-log-2026-12-26",
+        "clang-negative-control-2026-12-26",
+        "iPad_Pro_A12X_A12Z_26.7.1_23H30_Restore.ipsw"
+      ],
+      "law": "The p201 v3 ARMED 'freeze' on iPad8,7 / 26.7.1 (23H30) was NOT a kernel hang and NOT an ANE/LZFSE stall: p201_avail_bytes()'s TARGET_OS_IPHONE branch read `return p201_avail_bytes();` (it called itself), so the first armed call - the line right after '[B-r0] begin round 1/5' + fsync, BEFORE any thread is created - overflowed the main thread's stack. No armed p201 run had ever completed on a real device before v4 (every earlier 'completed' armed run was the macOS harness). The macOS-SDK clang -fsyntax-only gate only ever compiled the #else branch and was silent; the same source compiled with an iOS target reports -Winfinite-recursion. Separately confirmed on that iPad: the decmpfs LZFSE stale-page disclosure is LIVE on 26.7.1 A12X (two unarmed runs, full 64KB under-produced reads, prefixMatch 26/695), and the kband-3 counter was inflated by 0xff..ff fill qwords (maxPgKp=2048 = every qword in a page).",
+      "consequence": "Every ObjC probe containing #if TARGET_OS_IPHONE must pass BOTH gates: the macOS-SDK check AND an iOS-target check (`clang -fsyntax-only -fmodules -fobjc-arc -Wall -Wextra -Werror=infinite-recursion -target arm64-apple-ios17.0 -isysroot /Users/kolby/theos/sdks/iPhoneOS16.5.sdk -I. <file>`), because xcode-select here points at the CLT and `xcrun --sdk iphoneos` finds no SDK. p201 v4 fixes the recursion with os_proc_available_memory(), gives the macOS harness a real free-memory estimate so the squeeze path is exercised off-device, timestamps every Stage B step (+ms since tap), excludes q==~0 from the pointer bands and logs ffFill, and adds PRE-squeeze reclaim reads so one tap tests whether memory pressure helps or hurts stack-page reuse. Never write 'ran to completion on device' from a Mac harness run. An armed p201 tap blocks the UI for ~40s by design (synchronous +tap) - do not force-quit it.",
+      "evidence": "note 296 §§171-172; P007OpenOnly/P007OpenOnly/P201LzfseStalePage.m (p201-lzfse-stalepage-v4-bsteps); macOS harness armed run 5 rounds rc=0 27s; negative control: iOS target -> 'all paths through this function will call itself', macOS target -> silent."
     }
   ]
 }
