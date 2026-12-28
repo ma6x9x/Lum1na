@@ -253,7 +253,6 @@ static BOOL p196_f2_selector(NSString *sel) {
                is the suspect. Only the v4-PROVEN 2-arg reply-block shape
                stays (prewarm + summarization answered cleanly on v4/v7). */
             NSArray *reads = @[
-                @[ @"TextCompositionXPCProtocol", @"prewarmSmartRepliesWithDocumentType:", @2 ],
                 @[ @"SummarizationXPCProtocol", @"performSummarizationRequest:with:", @2 ],
             ];
             for (NSArray *rd in reads) {
@@ -298,12 +297,11 @@ static BOOL p196_f2_selector(NSString *sel) {
                           e ? [NSString stringWithFormat:@"  (err %@)", e] : @""];
                         replied = 1;
                     };
-                    if (arg == nil) {
-                        ((void (*)(id, SEL, void (^)(id, id)))objc_msgSend)(proxy, NSSelectorFromString(selName), blk);
-                    } else {
-                        void (*send3)(id, SEL, id, void (^)(id, id)) = (void (*)(id, SEL, id, void (^)(id, id)))objc_msgSend;
-                        send3(proxy, NSSelectorFromString(selName), arg, blk);
-                    }
+                    /* Always pass (arg, blk) as two separate args — omitting nil `arg` shifted `blk`
+                       into arg1 and left garbage in x3 (arg2 block) -> local _Block_signature SIGSEGV
+                       (24C65/23F77 .ips 2026-12-28-003800 at 0xfffffffffffffff9). */
+                    void (*send3)(id, SEL, id, void (^)(id, id)) = (void (*)(id, SEL, id, void (^)(id, id)))objc_msgSend;
+                    send3(proxy, NSSelectorFromString(selName), arg, blk);
                 }
                 for (int i = 0; i < 40 && !replied; i++) usleep(100000);
                 L([NSString stringWithFormat:@"      -> %@ %@", replied ? @"ANSWERED" : @"TIMEOUT",
