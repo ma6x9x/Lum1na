@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updated": "2026-12-26-p201-v4-ios-branch-gate",
+  "updated": "2026-12-27-112477-residual-refuted-p207-leads",
   "laws": [
     {
       "id": "iosurface.uc.sync-poisons-async",
@@ -210,6 +210,18 @@
       "law": "The p201 v3 ARMED 'freeze' on iPad8,7 / 26.7.1 (23H30) was NOT a kernel hang and NOT an ANE/LZFSE stall: p201_avail_bytes()'s TARGET_OS_IPHONE branch read `return p201_avail_bytes();` (it called itself), so the first armed call - the line right after '[B-r0] begin round 1/5' + fsync, BEFORE any thread is created - overflowed the main thread's stack. No armed p201 run had ever completed on a real device before v4 (every earlier 'completed' armed run was the macOS harness). The macOS-SDK clang -fsyntax-only gate only ever compiled the #else branch and was silent; the same source compiled with an iOS target reports -Winfinite-recursion. Separately confirmed on that iPad: the decmpfs LZFSE stale-page disclosure is LIVE on 26.7.1 A12X (two unarmed runs, full 64KB under-produced reads, prefixMatch 26/695), and the kband-3 counter was inflated by 0xff..ff fill qwords (maxPgKp=2048 = every qword in a page).",
       "consequence": "Every ObjC probe containing #if TARGET_OS_IPHONE must pass BOTH gates: the macOS-SDK check AND an iOS-target check (`clang -fsyntax-only -fmodules -fobjc-arc -Wall -Wextra -Werror=infinite-recursion -target arm64-apple-ios17.0 -isysroot /Users/kolby/theos/sdks/iPhoneOS16.5.sdk -I. <file>`), because xcode-select here points at the CLT and `xcrun --sdk iphoneos` finds no SDK. p201 v4 fixes the recursion with os_proc_available_memory(), gives the macOS harness a real free-memory estimate so the squeeze path is exercised off-device, timestamps every Stage B step (+ms since tap), excludes q==~0 from the pointer bands and logs ffFill, and adds PRE-squeeze reclaim reads so one tap tests whether memory pressure helps or hurts stack-page reuse. Never write 'ran to completion on device' from a Mac harness run. An armed p201 tap blocks the UI for ~40s by design (synchronous +tap) - do not force-quit it.",
       "evidence": "note 296 §§171-172; P007OpenOnly/P007OpenOnly/P201LzfseStalePage.m (p201-lzfse-stalepage-v4-bsteps); macOS harness armed run 5 rounds rc=0 27s; negative control: iOS target -> 'all paths through this function will call itself', macOS target -> silent."
+    },
+    {
+      "id": "bounty.112477-residual-and-id-registry-REFUTED-27.3",
+      "type": "retraction",
+      "service": "Bounty filing gate (27.3 / 27.3.1)",
+      "proven": [
+        "iPhone18,2-24C65-kernelcache-static-trace-2026-12-27",
+        "27.3.1-24C101-301-of-301-kext-segment-SHA256-identity-reverified"
+      ],
+      "law": "DO NOT FILE the note-296 '112477 UC destructor residual' nor the 'IOSurface id-registry' residual as bounty on 27.3.x. Full teardown trace in 24C65 com.apple.kernel/IOSurface refutes them: on task death / SIGKILL, iokit_task_terminate phase 2 (0xfffffe000b413d48) calls clientDied (vt+0x568 -> 0xb40e0e0 CAS closed) -> clientClose (vt+0x560 -> 0xa3d1f18) -> terminate -> actionStop -> stop (vt+0x2b8 -> 0xa3d1e24) -> remove_by_owner (0xfffffe000a3ccea4) under root+0x150 lock setting sticky [UC+0xf1]=1 BEFORE free() frees clients[]. The 0xf0 byte is fStarted (set in start 0xa3d1e14), and 0xa3d1e24 is stop not a bare destructor. The id-registry draft is also refuted: free() calls locked removal (0xa3b6614 -> 0xa3b66a4 -> 0xa3ca894), fClientTask check (0xa3ca918) blocks cross-process lookup (the cited log flood is REJECTIONS), its marker receipt was a retracted self-marker FP (note 296 §168), and the 0x3fd0 crashes were harness NSJSONSerialization races (§153). 0 kernel panics exist on 24C65 .ips. Original CVE-2026-112477 itself was fixed in iOS 27.2. This SUPERSEDES the earlier work-summary line 'Only the 112477 residual report remains filing-ready'.",
+      "consequence": "Retract card #2 from any filing queue immediately; keep the 17PM on 24C65 (kernel and all 301 kexts' segments verified byte-identical to latest 27.3.1 24C101 — cite hash identity). Next 27.3.1 bounty leads = the two NEW uninitialized structureOutput candidates on AGXDeviceUserClient (0x103 no-op 32B; 0x102 216B tail hole) and IOGPU selector 8 wildcard structOut, validator HOLD until a device readback shows non-zero stale kernel bytes/pointers. Zero stale bytes on device = do not file.",
+      "evidence": "note 302 + cards_2731/card1.md card2.md; independent orchestrator verification on 24C65 KC: fn 0xfffffe0008519854 = bti c; mov w0,#0; ret (writes 0 bytes); shim 0xfffffe000b4107a8 happy path 0xb410910..0xb4109ec has no bzero/memset call and tail-branches braa x17,x7 directly to wrapper with structureOutput."
     }
   ]
 }
