@@ -20,7 +20,7 @@ env:
 
 jobs:
   build-debug:
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     name: "🔨 Build Lum1na-Debug IPA"
     env:
@@ -144,11 +144,17 @@ jobs:
           # rig. Embed next to the binary for the sign step + ldid fake-sign
           # so Filza/appinst/Sideloadly accept it.
           cp "P007OpenOnly/P007OpenOnly/P007OpenOnly.free.entitlements" "Payload/P007OpenOnly.app/"
-          if ! command -v ldid >/dev/null 2>&1; then
-            brew install ldid
+          ENT="P007OpenOnly/P007OpenOnly/P007OpenOnly.free.entitlements"
+          if command -v ldid >/dev/null 2>&1; then
+            ldid -S"$ENT" "Payload/P007OpenOnly.app/P007OpenOnly"
+            echo "✅ ldid fake-signed with P007OpenOnly.free.entitlements (app-group + get-task-allow)"
+          else
+            # Do NOT brew install ldid: on Intel runners Homebrew has no bottles and compiles openssl@3
+            # from source (~12 min) then fails on brew link. Built-in codesign ad-hoc embeds the exact same
+            # entitlements in <1s with zero Homebrew dependency.
+            codesign --force --sign - --entitlements "$ENT" --timestamp=none "Payload/P007OpenOnly.app/P007OpenOnly"
+            echo "✅ codesign ad-hoc signed with P007OpenOnly.free.entitlements (no ldid/brew needed)"
           fi
-          ldid -S"P007OpenOnly/P007OpenOnly/P007OpenOnly.free.entitlements" "Payload/P007OpenOnly.app/P007OpenOnly"
-          echo "✅ ldid fake-signed with P007OpenOnly.free.entitlements (app-group + get-task-allow)"
 
           # a-Shell mini + libssh embeds for the debug terminal (soft)
           for cand in "$HOME/Downloads/Terminal.ipa" "$HOME/Downloads"/a-Shell-mini*.ipa "$HOME/Downloads"/aShell-mini*.ipa; do
@@ -230,6 +236,10 @@ jobs:
             ldid -e "Payload/P007OpenOnly.app/P007OpenOnly" | grep -q "get-task-allow" && \
               echo "✅ get-task-allow embedded" || \
               echo "⚠️  get-task-allow missing from embedded plist"
+          else
+            codesign -d --entitlements :- "Payload/P007OpenOnly.app/P007OpenOnly" 2>/dev/null | grep -q "get-task-allow" && \
+              echo "✅ get-task-allow embedded (verified via codesign)" || \
+              echo "⚠️  get-task-allow not found by codesign -d"
           fi
 
       - name: Upload IPA Artifact (Lum1na-Debug)
@@ -264,12 +274,12 @@ jobs:
 
   # Automatic fallback when the primary macOS runner pool is starved (no runner acquired or job failure).
   # Never runs if build-debug succeeded; concurrency group still cancels the whole workflow on a new tag.
-  # macos-15-intel cross-compiles arm64 iOS binaries with the same Xcode 26.3 (iOS 26.2 SDK) toolchain:
+  # Both macos-15-intel and macos-15 cross-compile arm64 iOS binaries with Xcode 26.3 (iOS 26.2 SDK):
   # Liquid Glass (glassEffect, Swift >= 6.2 + iOS 26.0 SDK) and iOS 26 APIs are preserved.
   build-fallback:
     needs: build-debug
     if: ${{ always() && needs.build-debug.result != 'success' }}
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 45
     name: "🔨 Build Lum1na-Debug IPA (fallback runner)"
     env:
