@@ -246,6 +246,12 @@
       "rule": "Before reporting an un-refchecked virtual call or missing release on a looked-up object, resolve the concrete subclass vtable entry with matching PAC discriminator and the callee's setter/getter side effects plus post-call cleanup in the caller.",
       "evidence": "IOGPUCommandQueue batch worker 0xfffffe000a0d6f9c looks up entry+0x20 ID (retained +1 or NULL via 0xa0c5290) and calls vtable+0x80 (disc 0x4664) with no local cbz x0. Base setter 0xfffffe000a0da6b0 stores x1 to queue+0x580; concrete AGX queue vtable 0xfffffe0007f43cd8 slot+0x80 = 0xfffffe0008516aa4 (raw chained ptr disc 0x4664) calls super setter, cbz x19 NULL-checks, type-casts non-null input and cbz x0-checks before str wzr,[x19,#0x68]. Worker then releases queue+0x580 (NULL-checked +0x28 disc 0x3a87) and zeroes it after each d72b0 entry \u2014 consuming the +1 lookup retain exactly once. Target 3 refuted.",
       "scope": "IOGPU/IOKit virtual method audit and ref-lifetime/NULL-deref static findings."
+    },
+    {
+      "id": 24,
+      "rule": "In kqueue EVFILT_AIO UAF exploitation, never run a non-blocking kevent() on an attached AIO knote after a second knote has already stolen a reference on the same awe; kevent() runs f_event (unlink doneq + put) AND kqueue auto-detach f_detach (second put) on the same knote, underflowing freed awe->rc when the ref budget was pre-stolen.",
+      "evidence": "p205h v2 on iPhone13,2 23F77: overlap at X (keep's stale K_old and kqT's own K_new both point to X, X rc undercounted by 1). D1 close(keep) survived (filt_aiodetach 0xfffffff00a285fe8 ldaddl -1 at 0xa2860b0). D2B non-blocking kevent(kqT) panicked at filt_aiodetach 0xa28611c os_refcnt underflow with rc = X+0x2c (18:10:31 panic .ips: rc=0xffffffe8646fcd2c matching logged X=0xffffffe8646fcd00; 18:29:32 exit-teardown panic rc=0xffffffea56fd902c). Binary trace: filt_aio_event (0xfffffff00a285c2c) unlinks X from doneq via 0xa285da4 and ldaddl -1 drops X->rc 1->0 calling aio_free_request (0xa285d9c->0xa285e94, kfree_type, panics at 0x7f7 only if +8/+0x18 links nonzero), then kevent auto-detach calls knote_detach 0xa2a2c18 -> f_detach filt_aiodetach again on freed X (old rc==0). Fix in p205h v3: run kevent(kqT) FIRST while X is intact and keep untouched; then reclaim X; then only close(keep) (f_detach only, never f_event).",
+      "scope": "EVFILT_AIO / knote refcount exploitation and kevent lifecycle handling on XNU."
     }
   ]
 }
