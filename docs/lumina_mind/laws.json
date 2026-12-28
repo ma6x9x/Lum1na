@@ -240,6 +240,12 @@
       "rule": "Never call an IOExternalMethodDispatch structureInput count field a userland TOCTOU double-fetch just because a worker loop re-loads it; trace IOExternalMethodArguments input plumbing (inband MIG copy vs OOL kIOMemoryMapCopyOnWrite snapshot mapped kIOMapReadOnly) to prove a user-writable alias to the kernel loop's buffer exists.",
       "evidence": "IOGPUDeviceUserClient sel 45 (0xfffffe000a0a7f0c) validates (len-8)/24 == *puVar2 and worker 0xfffffe000a0ba7a8 re-loads count at 0xfffffe000a0ba918 with faulting ldr w1,[x8] at 0xfffffe000a0ba82c. Wrapper passes args->structureInput (inband: MIG kernel buffer for <=4096B via IOConnectCallMethod) OR maps args->structureInputDescriptor (OOL >4096B: is_io_connect_method builds inputMD with kIODirectionOut|kIOMemoryMapCopyOnWrite, wrapper maps kIOMapReadOnly=0x1000, makeMapping creates mapRef via memoryReferenceCreate(kIOMemoryReferenceCOW -> MAP_MEM_VM_COPY -> mach_make_memory_entry_copy -> vm_map_copyin_internal) which physically copies pages (vm_object_copy_slowly for COPY_NONE/wired) or write-protects source PTEs under symmetric COW so first user write COW-detaches userland onto a new private page while kernel keeps original page). In all paths kernel loop re-reads kernel-private memory with constant count == (len-8)/24. Target 2 refuted without racing.",
       "scope": "IOGPUDeviceUserClient externalMethod selectors and any IOKit IOConnectCallMethod TOCTOU claim."
+    },
+    {
+      "id": 23,
+      "rule": "Before reporting an un-refchecked virtual call or missing release on a looked-up object, resolve the concrete subclass vtable entry with matching PAC discriminator and the callee's setter/getter side effects plus post-call cleanup in the caller.",
+      "evidence": "IOGPUCommandQueue batch worker 0xfffffe000a0d6f9c looks up entry+0x20 ID (retained +1 or NULL via 0xa0c5290) and calls vtable+0x80 (disc 0x4664) with no local cbz x0. Base setter 0xfffffe000a0da6b0 stores x1 to queue+0x580; concrete AGX queue vtable 0xfffffe0007f43cd8 slot+0x80 = 0xfffffe0008516aa4 (raw chained ptr disc 0x4664) calls super setter, cbz x19 NULL-checks, type-casts non-null input and cbz x0-checks before str wzr,[x19,#0x68]. Worker then releases queue+0x580 (NULL-checked +0x28 disc 0x3a87) and zeroes it after each d72b0 entry \u2014 consuming the +1 lookup retain exactly once. Target 3 refuted.",
+      "scope": "IOGPU/IOKit virtual method audit and ref-lifetime/NULL-deref static findings."
     }
   ]
 }
