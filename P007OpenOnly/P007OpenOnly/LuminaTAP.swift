@@ -179,6 +179,7 @@ enum LuminaTAP {
         case "p201":        result = P201LzfseStalePage.tap()
         case "p202":        result = P202AneStageTransport.tap()
         case "p205":        result = P205AioReclaimAlias.tap()
+        case "p205h":       result = P205AioReclaimAlias.tapStage2()
         case "p206", "bootprofile": result = P206BootProfile.tap()
         case "p207":        result = P207UCOutputResidue.tap()
         case "mindseed":    result = MindSeedCollector.shared.harvestTapLogs()
