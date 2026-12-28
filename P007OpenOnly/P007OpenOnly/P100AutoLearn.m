@@ -13,6 +13,7 @@
 //
 
 #import "P100AutoLearn.h"
+#import "LabKslideStore.h"
 #import "LabDeviceProfile.h"
 #import "LabLocalTime.h"
 #import "LabLearn.h"
@@ -417,6 +418,9 @@ typedef CFTypeRef (*al_iosCreate_t)(CFDictionaryRef properties);
     [LabLearn ingestIdent:pkt];
 
     L(@"=== p100 end ===");
+    { uint64_t s = 0; NSDictionary *meta = nil;
+      if ([LabKslideStore loadCurrentBootKslide:&s meta:&meta]) L(@"[*] boot kslide locked this boot (src=%@): 0x%llx — leak-only, hasKread=NO.", meta[@"kslideSource"], (unsigned long long)s);
+      else L(@"[*] boot kslide: none locked for this boot yet (run p201)."); }
     return [g_al_buf copy];
 }
 

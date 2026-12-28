@@ -17,6 +17,7 @@
 #import "P063AioKqueueLeak.h"
 #import "P010QueueLeak.h"
 #import "P090MomentariusTest.h"
+#import "LabKslideStore.h"
 
 #import <CoreFoundation/CoreFoundation.h>
 #import <Foundation/Foundation.h>
@@ -179,6 +180,13 @@ static void p139_bandit(const char *outcome) {
 
     /* ---- collation + the triangulation checks ---- */
     Lf(@"=== COLLATION: %ld kernel-shape rows across the sources ===", total);
+    { uint64_t s = 0; NSDictionary *meta = nil;
+      if ([LabKslideStore loadCurrentBootKslide:&s meta:&meta]) {
+          Lf(@"   0. p201 LOCKED KSLIDE (this bootId): 0x%llx (src=%@, votes=%@/%@) — leak-derived, hasKread=NO.", (unsigned long long)s, meta[@"kslideSource"], meta[@"kslideVotes"], meta[@"kslideRunnerUp"]);
+          [rows appendFormat:@"\np201_kslide=%#llx\n", (unsigned long long)s];
+      } else {
+          L(@"   0. p201-locked kslide: NONE locked for this bootId yet (p139 never reuses an old boot's slide).");
+      } }
     L(@"  TRIANGULATION CHECKS (per the laws, never proven slide):");
     L(@"   a. the aio family pairs: delta 0xC0 = the same-boot object law");
     L(@"      (two aio rows at exactly +0xC0 = the zone-head law CONFIRMED");

@@ -286,7 +286,7 @@ static void *p205_closer_fn(void *unused) {
         g_p205_target_fd = kq;
         __sync_synchronize();
         g_p205_closer_go = 1;
-        usleep(50);   /* start close racing around aio_read's fd lookup + knote attach */
+        /* no sleep here: concurrent close races aio_read; sleeping made close finish first -> EBADF(9) instead of EAGAIN(35) (v1 receipt) */
         p205_fill_file_cb(occ, file, rbuf, 1, SIGEV_KEVENT, kq, 0xD205A1000000ULL | (uint64_t)r);
         int rc = p205_do_aio_read(occ);
         int saved = errno;

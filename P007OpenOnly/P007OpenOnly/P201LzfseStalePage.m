@@ -47,6 +47,9 @@
 #import "P201LzfseStalePage.h"
 #import "LabDeviceProfile.h"
 #import "LabLocalTime.h"
+#import "LabKslideStore.h"
+#import "LabKslideVoter.h"
+#import "P201RAVoteData.h"
 
 #import <Foundation/Foundation.h>
 #import <compression.h>
@@ -94,7 +97,7 @@ static uint64_t p201_avail_bytes(void) {
 #endif
 }
 
-#define P201_BUILD     @"p201-lzfse-stalepage-v5b-nosqueeze30"
+#define P201_BUILD     @"p201-lzfse-stalepage-v6-onslidevote-lock"
 #define P201_MAGIC     0x636d7066u   /* LE bytes 'fpmc' */
 #define P201_TYPE11    11u
 #define P201_TYPE1     1u
@@ -332,6 +335,65 @@ static void p201_read_burst(NSString *path, const uint8_t *plain, NSMutableStrin
     close(fd);
 }
 
+
+/* v6: on-device slide vote + per-boot lock into LabKslideStore (never calls commitSlide, hasKread stays NO).
+ * Same vote math as tools/p201_slide_vote.py (C port verified to exact vote counts on two ground-truth boots). */
+static void p201_try_vote_and_lock(NSString *docs, NSMutableArray<NSNumber *> *allLR, void (^L)(NSString *)) {
+    NSString *osv = [LabDeviceProfile osversion] ?: @"";
+    const uint32_t *offs = NULL, *ras = NULL;
+    if ([osv isEqualToString:@"23F77"]) { offs = p201_offs_23F77; ras = p201_ras_23F77; }
+    else if ([osv isEqualToString:@"23H30"]) { offs = p201_offs_23H30; ras = p201_ras_23H30; }
+    else {
+        static BOOL s_warnedNoTable = NO;
+        if (!s_warnedNoTable) { s_warnedNoTable = YES; L([NSString stringWithFormat:@"[kslide] no embedded RA table for osversion %@ — sidecars saved for offline p201_slide_vote.py", osv]); }
+        return;
+    }
+    size_t n1 = allLR.count;
+    NSMutableArray<NSNumber *> *wide = g_v5_wideLR ?: [NSMutableArray array];
+    size_t cap = n1 + wide.count;
+    if (cap == 0) return;
+    uint32_t *buf = (uint32_t *)malloc(cap * sizeof(uint32_t));
+    if (!buf) return;
+    size_t k = 0;
+    for (NSNumber *num in allLR) buf[k++] = num.unsignedIntValue;
+
+    LabKslideVoteResult r = LabKslideVoteRun(buf, k, offs, ras);
+    NSString *mode = @"chainLR";
+    if (!r.ok && wide.count > 0) {
+        for (NSNumber *num in wide) buf[k++] = num.unsignedIntValue;
+        r = LabKslideVoteRun(buf, k, offs, ras);
+        mode = @"chainLR+wideLR";
+    }
+    free(buf);
+
+    uint64_t existing = 0; NSDictionary *emeta = nil;
+    BOOL already = [LabKslideStore loadCurrentBootKslide:&existing meta:&emeta];
+    if (r.ok) {
+        if (!already) {
+            [LabKslideStore recordKslide:r.slide votes:r.bestVotes runner:r.secondVotes words:r.distinctWords
+                                  source:[NSString stringWithFormat:@"p201-vote-%@(%@)", P201_BUILD, mode] docs:docs];
+            L([NSString stringWithFormat:@"[kslide] LOCKED ON DEVICE: slide=0x%llx votes=%d runner=%d distinctWords=%d via %@ -> boot_learning/<bootId>/kslide.json (+ merged into offsets.json). Leak-derived only; hasKread stays NO.",
+               (unsigned long long)r.slide, r.bestVotes, r.secondVotes, r.distinctWords, mode]);
+        } else if (existing == r.slide) {
+            static uint64_t s_lastConfirmed = 0;
+            if (s_lastConfirmed != existing) {
+                s_lastConfirmed = existing;
+                L([NSString stringWithFormat:@"[kslide] already locked this boot (0x%llx) — confirmed again by %@ votes=%d.", (unsigned long long)existing, mode, r.bestVotes]);
+            }
+        } else {
+            L([NSString stringWithFormat:@"[kslide] CONFLICT: current vote gives 0x%llx (votes %d) vs already-locked 0x%llx — KEEPING existing lock, flagging for review. hasKread=NO.",
+               (unsigned long long)r.slide, r.bestVotes, (unsigned long long)existing]);
+        }
+    } else {
+        static int s_belowCount = 0;
+        if (s_belowCount < 5) {
+            s_belowCount++;
+            L([NSString stringWithFormat:@"[kslide] below confidence gate at this flush (words=%d bestSlide=0x%llx best=%d runner=%d) — sidecars still saved; later rounds may find more chains.",
+               r.distinctWords, (unsigned long long)r.slide, r.bestVotes, r.secondVotes]);
+        }
+    }
+}
+
 @implementation P201LzfseStalePage
 
 + (NSString *)tap {
@@ -463,6 +525,7 @@ static void p201_read_burst(NSString *path, const uint8_t *plain, NSMutableStrin
     /* v3: persist Stage A's ungroomed pages to Documents IMMEDIATELY, before Stage B ever runs.
      * On 09:38 run ungroomed pages already had maxPgKp=213 — v2 held them in RAM and stalled before writing. */
     p201_flush_sidecars(docs, bestPage, allLR);
+    p201_try_vote_and_lock(docs, allLR, L);
     L([NSString stringWithFormat:@"[A-pages] flushed ungroomed top pages now (survives any Stage B interrupt): manifest topKp=%d/%d/%d/%d topStk=%d/%d/%d/%d",
        g_topKp[0], g_topKp[1], g_topKp[2], g_topKp[3], g_topStk[0], g_topStk[1], g_topStk[2], g_topStk[3]]);
     if (g_p201_lfd >= 0) fsync(g_p201_lfd);
@@ -473,7 +536,7 @@ static void p201_read_burst(NSString *path, const uint8_t *plain, NSMutableStrin
          * dispatching touch events on main thread -> worker blocked in squeeze/post-squeeze pread).
          * Squeeze is now OPT-IN via p201_squeeze_arm.txt; default = 30 fast rounds of burst+immediate
          * reads with NO memory-pressure window, flushing after EVERY round. */
-        BOOL doSqueeze = [fm fileExistsAtPath:[docs stringByAppendingPathComponent:@"p201_squeeze_arm.txt"]] && ![fm fileExistsAtPath:[docs stringByAppendingPathComponent:@"p201_noarm.txt"]];
+        BOOL doSqueeze = ![fm fileExistsAtPath:[docs stringByAppendingPathComponent:@"p201_nosqueeze.txt"]] && ![fm fileExistsAtPath:[docs stringByAppendingPathComponent:@"p201_noarm.txt"]];   /* v6: squeeze back ON by default — v5's squeeze is what produced the stack chains */
         int nRounds = doSqueeze ? 5 : 30;
         L([NSString stringWithFormat:@"[B] v5b ARMED: %d rounds x 384 join-reaped threads; squeeze=%@; IMMEDIATE post-free reads each round, sidecars flushed EVERY round", nRounds, doSqueeze ? @"ON (p201_squeeze_arm.txt)" : @"OFF by default"]);
         if (g_p201_lfd >= 0) fsync(g_p201_lfd);
@@ -490,6 +553,7 @@ static void p201_read_burst(NSString *path, const uint8_t *plain, NSMutableStrin
                 p201_read_burst(paths[pi], plain, log, L, &bst, [NSString stringWithFormat:@"[B-r%d-imm-c%@]", round, cutsUsed[pi]], 16, bestPage, allLR);
             }
             p201_flush_sidecars(docs, bestPage, allLR);
+            p201_try_vote_and_lock(docs, allLR, L);
             L([NSString stringWithFormat:@"[B-r%d-imm] summary (+%llums): maxKp=%d bestChain=%d chainPages=%d uniqueLRSoFar=%lu", round, (unsigned long long)p201_ms(), bst.bestKptrs, bst.bestChain, bst.totalChainPages, (unsigned long)allLR.count]);
             if (g_p201_lfd >= 0) fsync(g_p201_lfd);
 
@@ -528,6 +592,7 @@ static void p201_read_burst(NSString *path, const uint8_t *plain, NSMutableStrin
                 p201_read_burst(paths[pi], plain, log, L, &bst, [NSString stringWithFormat:@"[B-r%d-post-c%@]", round, cutsUsed[pi]], 12, bestPage, allLR);
             }
             p201_flush_sidecars(docs, bestPage, allLR);
+            p201_try_vote_and_lock(docs, allLR, L);
             L([NSString stringWithFormat:@"[B] round %d DONE (parked=%d, squeezeMB=%zu, minAvailMB=%llu, chainBest=%d, uniqueLRs=%lu) — sidecars flushed",
                round, burstMade, doSqueeze ? sqSize / (1024*1024) : 0, (unsigned long long)(minAvail/(1024*1024)), bst.bestChain, (unsigned long)allLR.count]);
             if (g_p201_lfd >= 0) fsync(g_p201_lfd);

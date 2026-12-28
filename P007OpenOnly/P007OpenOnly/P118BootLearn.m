@@ -20,6 +20,7 @@
 #import "LabDeviceProfile.h"
 #import "LabLocalTime.h"
 #import "LabKernelOffsets.h"
+#import "LabKslideStore.h"
 
 #import <Foundation/Foundation.h>
 #import <CoreFoundation/CoreFoundation.h>
@@ -163,6 +164,8 @@ static NSString *p118_echoType(CFStringRef key) {
     [j writeToFile:jp atomically:YES encoding:NSUTF8StringEncoding error:nil];
     NSString *lp = [docs stringByAppendingPathComponent:@"boot_learning/latest.json"];
     [j writeToFile:lp atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    [LabKslideStore mergeIntoOffsetsForCurrentBoot];
+    { uint64_t s = 0; BOOL hs = [LabKslideStore loadCurrentBootKslide:&s meta:nil]; Lf(@"[*] boot kslide merge: %@ %@", hs ? @"LOCKED" : @"none-yet", hs ? [NSString stringWithFormat:@"0x%llx (merged into offsets.json)", (unsigned long long)s] : @"run p201 to leak+lock a slide for this boot"); }
     Lf(@"[*] DERIVE written: %@", jp);
     L(j);   /* the whole slice prints for paste-back */
 
