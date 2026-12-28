@@ -10,3 +10,5 @@ extern const uint32_t p201_offs_23H30[16385];
 extern const uint32_t p201_ras_23H30[];
 extern const uint32_t p201_nras_23H30;
 
+extern const uint32_t p201_offs_24C65[16385];
+extern const uint32_t p201_ras_24C65[];

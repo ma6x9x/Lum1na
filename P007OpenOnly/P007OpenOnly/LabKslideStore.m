@@ -24,8 +24,15 @@ static void p205_writeJSON(NSDictionary *d, NSString *path) {
 }
 
 static NSDictionary *p205_fields(uint64_t slide, int best, int second, int distinct, NSString *src) {
-    uint64_t kcacheBase = 0xfffffff007004000ULL + slide;
-    uint64_t ktextBase  = 0xfffffff00700c000ULL + slide;  /* __TEXT vmaddr = Mach header (0xfeedfacf) */
+    /* Unslid per-SKU layout (verified from outer LC_FILESET_ENTRY + __TEXT Mach header magic on each KC):
+     * 23F77 (A14 26.5): fileset base 0xfffffff007004000, Mach header (__TEXT) 0xfffffff00700c000
+     * 23H30 (A12X 26.7.1): fileset base 0xfffffff007004000, Mach header 0xfffffff00700c000
+     * 24C65 (A19 27.3): fileset base 0xfffffe0007004000, Mach header (__TEXT) 0xfffffe000700c000 */
+    NSString *osv = [LabDeviceProfile osversion] ?: @"";
+    uint64_t unslidCache = [osv isEqualToString:@"24C65"] ? 0xfffffe000700c000ULL : 0xfffffff007004000ULL;   /* 24C65 fileset vmaddr == __TEXT Mach header (verified) */
+    uint64_t unslidText  = [osv isEqualToString:@"24C65"] ? 0xfffffe000700c000ULL : 0xfffffff00700c000ULL;
+    uint64_t kcacheBase = unslidCache + slide;
+    uint64_t ktextBase  = unslidText + slide;
     return @{
         @"kslide": [NSString stringWithFormat:@"0x%llx", (unsigned long long)slide],
         @"kernelCacheBase": [NSString stringWithFormat:@"0x%llx", (unsigned long long)kcacheBase],
