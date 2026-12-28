@@ -234,6 +234,12 @@
       "rule": "Never report AGX/UC output residue as a leak from non-zero bytes alone; require pointer-classified kernel addresses (ktext/kheap) or non-deterministic data inside offsets the binary proves are never written by the handler.",
       "evidence": "p207 run 2026-12-28 17:00 on iPhone18,2 24C65: sel 0x102 had 5 nonzero tail bytes 'V54AP' at 0x1a8 across all 96 calls (pre-fill zero). Disassembly of 0x102 handler 0xfffffe0008519860 shows explicit 32-byte string copy into out+0x1a8 (0x8519960-0x8519968). True unwritten gap 0xf0..0x1a7 was all zero; sel 0x103 (writes 0 B) returned all zero on 128/128 calls. Cards 1 and 2 closed negative.",
       "scope": "IOConnectCallStructMethod output residue probes and Lum1na Mind card triage."
+    },
+    {
+      "id": 22,
+      "rule": "Never call an IOExternalMethodDispatch structureInput count field a userland TOCTOU double-fetch just because a worker loop re-loads it; trace IOExternalMethodArguments input plumbing (inband MIG copy vs OOL kIOMemoryMapCopyOnWrite snapshot mapped kIOMapReadOnly) to prove a user-writable alias to the kernel loop's buffer exists.",
+      "evidence": "IOGPUDeviceUserClient sel 45 (0xfffffe000a0a7f0c) validates (len-8)/24 == *puVar2 and worker 0xfffffe000a0ba7a8 re-loads count at 0xfffffe000a0ba918 with faulting ldr w1,[x8] at 0xfffffe000a0ba82c. Wrapper passes args->structureInput (inband: MIG kernel buffer for <=4096B via IOConnectCallMethod) OR maps args->structureInputDescriptor (OOL >4096B: is_io_connect_method builds inputMD with kIODirectionOut|kIOMemoryMapCopyOnWrite, wrapper maps kIOMapReadOnly=0x1000, makeMapping creates mapRef via memoryReferenceCreate(kIOMemoryReferenceCOW -> MAP_MEM_VM_COPY -> mach_make_memory_entry_copy -> vm_map_copyin_internal) which physically copies pages (vm_object_copy_slowly for COPY_NONE/wired) or write-protects source PTEs under symmetric COW so first user write COW-detaches userland onto a new private page while kernel keeps original page). In all paths kernel loop re-reads kernel-private memory with constant count == (len-8)/24. Target 2 refuted without racing.",
+      "scope": "IOGPUDeviceUserClient externalMethod selectors and any IOKit IOConnectCallMethod TOCTOU claim."
     }
   ]
 }
