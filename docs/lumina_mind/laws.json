@@ -228,6 +228,12 @@
       "rule": "Never call CFRelease on the dictionary returned by IOServiceMatching inside Lum1na probes (leak it instead).",
       "evidence": "iPhone18,2 24C65 crash .ips P007OpenOnly-2026-12-27-235721.ips: EXC_BREAKPOINT (SIGTRAP) at CFRelease+84 called from +[P207UCOutputResidue tap]+1264 immediately after IOServiceMatching, before any [open] log line.",
       "scope": "IOServiceMatching result lifecycle on iOS 27 (24C65 observed); do not release matching dictionaries in probe code."
+    },
+    {
+      "id": 21,
+      "rule": "Never report AGX/UC output residue as a leak from non-zero bytes alone; require pointer-classified kernel addresses (ktext/kheap) or non-deterministic data inside offsets the binary proves are never written by the handler.",
+      "evidence": "p207 run 2026-12-28 17:00 on iPhone18,2 24C65: sel 0x102 had 5 nonzero tail bytes 'V54AP' at 0x1a8 across all 96 calls (pre-fill zero). Disassembly of 0x102 handler 0xfffffe0008519860 shows explicit 32-byte string copy into out+0x1a8 (0x8519960-0x8519968). True unwritten gap 0xf0..0x1a7 was all zero; sel 0x103 (writes 0 B) returned all zero on 128/128 calls. Cards 1 and 2 closed negative.",
+      "scope": "IOConnectCallStructMethod output residue probes and Lum1na Mind card triage."
     }
   ]
 }

@@ -144,7 +144,7 @@ static void analyze_output(NSString *label, const uint8_t *b, size_t n, int unwr
     /* PRIMARY: IOGPUDeviceCreate + IOGPUDeviceGetConnect (P191's proven IOGPU.framework path). */
     uint32_t conn = 0; const char *usedName = NULL;
     p207_log(@"[step A1] dlopen IOGPU.framework ...");
-    void *ig = dlopen("/System/Library/Frameworks/IOGPU.framework/IOGPU", RTLD_NOW);
+    void *ig = dlopen("/System/Library/PrivateFrameworks/IOGPU.framework/IOGPU", RTLD_NOW);
     p207_log([NSString stringWithFormat:@"[step A2] IOGPU.framework handle=%p", ig]);
     if (ig) {
         void *(*devCreate)(void *) = (void *(*)(void *))dlsym(ig, "IOGPUDeviceCreate");
@@ -238,7 +238,11 @@ static void analyze_output(NSString *label, const uint8_t *b, size_t n, int unwr
         p207_log([NSString stringWithFormat:@"[AGX sel 0x%x count1=0x%zx] krFirst=0x%x kr=0 count=%d/%d | unwrittenFrom=0x%x: callsWithNonzeroUnwritten=%d maxUnwrittenNonzeroBytes=%d | ktextQ=%d kheapQ=%d sample=[%@]",
                   targets[t].sel, csz, (unsigned)krFirst, krOkCount, targets[t].calls, targets[t].unwrittenStart,
                   callsWithUnwrittenNonzero, maxTailNz, tKtext, tKheap, smp]);
-        if (maxTailNz > 0) anyResidue = 1;
+        /* Card 2 correction (24C65 run 2026-12-28 17:00): the 5 nonzero tail bytes at 0x1a8 are "V54AP" —
+           an EXPLICIT 32-byte string field written by the 0x102 handler itself (fn 0xfffffe0008519860,
+           add x0,x19,#0x1a8; mov w2,#0x20; bl strlcpy at 0x8519968). The true unwritten gap 0xf0..0x1a7 and
+           post-NUL 0x1ad..0x1c7 were all-zero on 96/96 calls. Never flag handler-written fields as residue. */
+        if (tKtext > 0 || tKheap > 0) anyResidue = 1;
         if (krOkCount > 0) {
             NSString *fp = [docs stringByAppendingPathComponent:[NSString stringWithFormat:@"p207_agx_sel_%x.bin", targets[t].sel]];
             [[NSData dataWithBytes:blob length:csz * targets[t].calls] writeToFile:fp atomically:YES];
@@ -311,8 +315,8 @@ static void analyze_output(NSString *label, const uint8_t *b, size_t n, int unwr
         p207_log([NSString stringWithFormat:@"[kslide] no vote attempted (table for %@: %@, candidate words: %lu)", osv, offs ? @"yes" : @"no", (unsigned long)lrWords.count]);
     }
 
-    p207_log([NSString stringWithFormat:@"=== p207 VERDICT: unwritten residue non-zero seen = %@ (ktextQ=%llu kheapQ=%llu). If non-zero kernel pointers appear in unwritten slots on 24C65, kernel memory disclosure is REAL on 27.3 and (by 301/301 segment byte identity) on latest 27.3.1 -> report-apple candidate after confirming residue attribution. If all zeros: fresh/zero kmsg pages -> NOT an info leak, do not file. hasKread=NO.",
-              anyResidue ? @"YES" : @"NO (all unwritten regions returned zeros)", (unsigned long long)totalKtextSeen, (unsigned long long)totalKheapSeen]);
+    p207_log([NSString stringWithFormat:@"=== p207 VERDICT: kernel-pointer leak in unwritten slots = %@ (ktextQ=%llu kheapQ=%llu). Cards 1 (0x103) & 2 (0x102) tested on 24C65 run 2026-12-28 17:00: NEGATIVE — 0x103 writes 0 B and returns all-zero; 0x102's only non-zero 'tail' bytes were its own 0x1a8 'V54AP' string field (handler writes it explicitly at 0x8519960), and true unwritten bytes were all zero (shim zeroes buffer). Do NOT file Apple report on these. hasKread=NO.",
+              anyResidue ? @"YES" : @"NO", (unsigned long long)totalKtextSeen, (unsigned long long)totalKheapSeen]);
     if (lfd >= 0) close(lfd);
     g_p207_lfd = -1;
     return [NSString stringWithContentsOfFile:lp encoding:NSUTF8StringEncoding error:nil] ?: @"p207 done";
