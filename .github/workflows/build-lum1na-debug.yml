@@ -20,7 +20,7 @@ env:
 
 jobs:
   build-debug:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 45
     name: "🔨 Build Lum1na-Debug IPA"
     env:
@@ -32,7 +32,7 @@ jobs:
       DEBUG_PROFILE_BASE64: ${{ secrets.DEBUG_PROFILE_BASE64 }}
       DEBUG_KEYCHAIN_PASSWORD: ${{ secrets.DEBUG_KEYCHAIN_PASSWORD }}
 
-    steps:
+    steps: &debug_steps
       - name: Checkout
         uses: actions/checkout@v4
 
@@ -261,3 +261,20 @@ jobs:
   # ============================================
   # Term Lite — standalone payload-soft terminal
   # ============================================
+
+  # Automatic fallback when the primary macOS runner pool is starved (no runner acquired or job failure).
+  # Never runs if build-debug succeeded; concurrency group still cancels the whole workflow on a new tag.
+  # macos-15-intel cross-compiles arm64 iOS binaries with the same Xcode 26.3 (iOS 26.2 SDK) toolchain:
+  # Liquid Glass (glassEffect, Swift >= 6.2 + iOS 26.0 SDK) and iOS 26 APIs are preserved.
+  build-fallback:
+    needs: build-debug
+    if: ${{ always() && needs.build-debug.result != 'success' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    name: "🔨 Build Lum1na-Debug IPA (fallback runner)"
+    env:
+      DEBUG_P12_BASE64: ${{ secrets.DEBUG_P12_BASE64 }}
+      DEBUG_P12_PASSWORD: ${{ secrets.DEBUG_P12_PASSWORD }}
+      DEBUG_PROFILE_BASE64: ${{ secrets.DEBUG_PROFILE_BASE64 }}
+      DEBUG_KEYCHAIN_PASSWORD: ${{ secrets.DEBUG_KEYCHAIN_PASSWORD }}
+    steps: *debug_steps
