@@ -264,7 +264,42 @@ static void *p219_make_surface(int w, int h, uint32_t fourcc, int bpr) {
                 if (off >= 0 && off + 8 <= szIn) { uint64_t v = [fields64[k] unsignedLongLongValue]; memcpy(p + off, &v, 8); }
             }
             NSString *lb = [cd[@"label"] isKindOfClass:[NSString class]] ? cd[@"label"] : [NSString stringWithFormat:@"afc%lu", (unsigned long)i];
+            // Pre-fill destination surface s0 with sentinel 0x5A ONLY when case dst (in+8) is s0's own ID and src is not s0.
+            uint32_t dstIDAt8 = 0, srcIDAt0 = 0;
+            memcpy(&srcIDAt0, p, 4); memcpy(&dstIDAt8, p + 8, 4);
+            BOOL watchS0 = (s0 && p_slock && p_sunlock && p_sbase && dstIDAt8 == id0 && srcIDAt0 != id0 && sel == 1 && szIn >= 88);
+            if (watchS0) {
+                uint32_t sd = 0;
+                if (p_slock(s0, 0, &sd) == 0) {
+                    uint8_t *b = (uint8_t *)p_sbase(s0);
+                    if (b) memset(b, 0x5A, 256 * 1024);
+                    p_sunlock(s0, 0, &sd);
+                }
+            }
             p219_run_case(conn, lb, sel, inD, outD);
+            if (watchS0 && !p219_abort_remaining) {
+                uint32_t sd = 0;
+                if (p_slock(s0, 0, &sd) == 0) {
+                    const uint8_t *b = (const uint8_t *)p_sbase(s0);
+                    int chgPx = 0, minX = 9999, maxX = -1, minY = 9999, maxY = -1, chgBytesOutside256 = 0;
+                    if (b) {
+                        for (int y = 0; y < 256; y++) {
+                            for (int x = 0; x < 256; x++) {
+                                const uint8_t *px = b + (size_t)y * 1024 + (size_t)x * 4;
+                                if (px[0] != 0x5A || px[1] != 0x5A || px[2] != 0x5A || px[3] != 0x5A) {
+                                    chgPx++;
+                                    if (x < minX) minX = x; if (x > maxX) maxX = x;
+                                    if (y < minY) minY = y; if (y > maxY) maxY = y;
+                                    if (x >= 128 || y >= 128) chgBytesOutside256++;
+                                }
+                            }
+                        }
+                    }
+                    p_sunlock(s0, 0, &sd);
+                    p219_log(@"    [s0 pixel check] %@: changedPixels=%d bbox=(%d,%d)-(%d,%d) outside128x128_px=%d",
+                             lb, chgPx, minX, minY, maxX, maxY, chgBytesOutside256);
+                }
+            }
         }
     } else {
         // Stage 1: stub & zero baselines at exact 24C65 table sizes
