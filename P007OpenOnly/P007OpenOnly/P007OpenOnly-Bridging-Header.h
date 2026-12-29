@@ -216,3 +216,4 @@
 
 #import "P218AneCrossHandle.h"
 #import "P219JpegA2Bridge.h"
+#import "P220VmProtOracle.h"
