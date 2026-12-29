@@ -134,15 +134,12 @@ static NSString *p218_session_hint(uint32_t conn, uint64_t h, uint8_t hintType) 
     return [NSString stringWithFormat:@"kr=0x%08x osz=%lu sout=%@", (unsigned)kr, (unsigned long)osz, hexs];
 }
 
-// Safe userspace integer-ivar harvest on OUR own loaded model/client objects (no pointer derefs on integers;
-// KVC @try/@catch for nested '@' objects). Maps decimal value string -> source label for non-0x2f0 attribution.
-static void p218_collect_int_ivars(id obj, NSString *tag, NSMutableDictionary<NSString *, NSString *> *valToLabel,
-                                   NSMutableSet<NSNumber *> *seen, int depth) {
-    if (!obj || depth > 2 || valToLabel.count >= 500) return;
-    NSNumber *ak = @((uintptr_t)obj);
-    if ([seen containsObject:ak]) return;
-    [seen addObject:ak];
-
+// Crash-safe integer-ivar harvest (v4): ONLY inline integer ivars read directly at ivar offset on known-live root
+// ObjC objects. NEVER calls valueForKey:, NEVER dereferences any '@'/pointer ivar contents (v3 crashed in objc_retain
+// from KVC on a nested '@' ivar — .ips PC in objc_retain <- p218_collect_int_ivars). Integer reads cannot fault
+// for off within [8, 0x800) on valid live NSObject instances of our own classes.
+static void p218_collect_int_ivars(id obj, NSString *tag, NSMutableDictionary<NSString *, NSString *> *valToLabel) {
+    if (!obj || valToLabel.count >= 500) return;
     Class cls = object_getClass(obj);
     while (cls) {
         unsigned int n = 0;
@@ -151,27 +148,18 @@ static void p218_collect_int_ivars(id obj, NSString *tag, NSMutableDictionary<NS
             const char *enc = ivar_getTypeEncoding(ivs[i]);
             const char *nm = ivar_getName(ivs[i]);
             ptrdiff_t off = ivar_getOffset(ivs[i]);
-            if (!enc || !nm || off <= 0 || off > 0x4000) continue;
+            if (!enc || !nm || off < 8 || off > 0x800) continue;
             char c = enc[0];
-            if (c == 'q' || c == 'Q' || c == 'l' || c == 'L' || c == 'i' || c == 'I') {
-                uint64_t v = 0;
-                if (c == 'i') { int32_t sv = *(int32_t *)((char *)(__bridge void *)obj + off); if (sv <= 0) continue; v = (uint64_t)sv; }
-                else if (c == 'I') { v = (uint64_t)(*(uint32_t *)((char *)(__bridge void *)obj + off)); }
-                else if (c == 'q' || c == 'l') { long long sv = *(long long *)((char *)(__bridge void *)obj + off); if (sv <= 0) continue; v = (uint64_t)sv; }
-                else { v = *(uint64_t *)((char *)(__bridge void *)obj + off); }
-                if (v < 4 || v >= 0x100000000000ULL) continue;   // skip tiny flags (1..3) and >16TB values
-                NSString *vk = [NSString stringWithFormat:@"%llu", (unsigned long long)v];
-                if (!valToLabel[vk]) {
-                    valToLabel[vk] = [NSString stringWithFormat:@"%s@%@(0x%tx)", nm, tag, off];
-                }
-            } else if (c == '@' && depth < 2) {
-                NSString *kn = [NSString stringWithUTF8String:nm];
-                id sub = nil;
-                @try { sub = [obj valueForKey:kn]; } @catch (__unused NSException *e) { sub = nil; }
-                if (sub && [sub isKindOfClass:[NSObject class]]) {
-                    NSString *ntag = [NSString stringWithFormat:@"%@.%@", tag, kn];
-                    p218_collect_int_ivars(sub, ntag, valToLabel, seen, depth + 1);
-                }
+            uint64_t v = 0;
+            if (c == 'i') { int32_t sv = 0; memcpy(&sv, (const void *)((uintptr_t)obj + (uintptr_t)off), 4); if (sv <= 4) continue; v = (uint64_t)sv; }
+            else if (c == 'I') { uint32_t uv = 0; memcpy(&uv, (const void *)((uintptr_t)obj + (uintptr_t)off), 4); if (uv <= 4) continue; v = (uint64_t)uv; }
+            else if (c == 'q' || c == 'l') { long long sv = 0; memcpy(&sv, (const void *)((uintptr_t)obj + (uintptr_t)off), 8); if (sv <= 4) continue; v = (uint64_t)sv; }
+            else if (c == 'Q' || c == 'L') { memcpy(&v, (const void *)((uintptr_t)obj + (uintptr_t)off), 8); if (v <= 4) continue; }
+            else continue;   // skip '@' and all non-integer types completely
+            if (v >= 0x100000000000ULL) continue;   // skip large pointer-like values
+            NSString *vk = [NSString stringWithFormat:@"%llu", (unsigned long long)v];
+            if (!valToLabel[vk]) {
+                valToLabel[vk] = [NSString stringWithFormat:@"%s@%@(0x%tx)", nm, tag, off];
             }
         }
         free(ivs);
@@ -346,15 +334,18 @@ static void p218_collect_int_ivars(id obj, NSString *tag, NSMutableDictionary<NS
         }
     }
 
-    // SessionHint sel 7: static-verified on 24C65 (0x8c6f990) that handle is NEVER looked up — just copied into hint msg.
-    // Bogus handle controls prove this on device so v1's cross-conn kr=0 is explicitly marked non-evidence.
+    // SessionHint sel 7: device v2 controls proved handle IS validated (bogus 0xdeadbeef -> 0x2f0, real -> 0).
+    // (Correction to earlier static guess: lookup happens past 0x8c6ff50 via 0x8c70aec/0x8c7034c.)
     if (cA) {
         uint64_t h0 = allHandles.count ? allHandles[0].unsignedLongLongValue : 0x85fc5ULL;
-        p218_log(@"SessionHint REFUTATION CONTROLS (0x8c6f990 never looks up handle): real=0x%llx bogus=0xdeadbeef zero=0",
+        p218_log(@"SessionHint CROSS-CONN matrix (h at in+0, t=2): real h0=0x%llx vs bogus=0xdeadbeef — note hit queues a hint (benign on own handles)",
                  (unsigned long long)h0);
-        p218_log(@"  connA h=real   t2: %@", p218_session_hint(cA, h0, 2));
-        p218_log(@"  connA h=bogus  t2: %@", p218_session_hint(cA, 0xdeadbeefULL, 2));
-        p218_log(@"  connB h=bogus  t2: %@", p218_session_hint(cB ? cB : cA, 0xdeadbeefULL, 2));
+        p218_log(@"  connA h=real  : %@", p218_session_hint(cA, h0, 2));
+        p218_log(@"  connB h=real  : %@", p218_session_hint(cB ? cB : cA, h0, 2));
+        p218_log(@"  connC(t4) real: %@", p218_session_hint(cT4 ? cT4 : cA, h0, 2));
+        p218_log(@"  connA h=bogus : %@", p218_session_hint(cA, 0xdeadbeefULL, 2));
+        p218_log(@"  connB h=bogus : %@", p218_session_hint(cB ? cB : cA, 0xdeadbeefULL, 2));
+        p218_log(@"  connC(t4) bogu: %@", p218_session_hint(cT4 ? cT4 : cA, 0xdeadbeefULL, 2));
     }
 
     // v2 STAGE A: sel0 DeviceOpen programHandle oracle on FRESH type-1 connections (in+0 qword = ph).
@@ -391,7 +382,7 @@ static void p218_collect_int_ivars(id obj, NSString *tag, NSMutableDictionary<NS
         NSArray<NSNumber *> *g = krGroups[k];
         NSMutableString *hs = [NSMutableString string];
         for (NSUInteger j = 0; j < g.count && j < 8; j++) [hs appendFormat:@" 0x%llx", (unsigned long long)g[j].unsignedLongLongValue];
-        p218_log(@"  sel0 kr=0x%08x group (count=%lu):%@", (unsigned)k.intValue, (unsigned long)g.count, hs);
+        p218_log(@"  sel0 kr=0x%08x group (count=%lu):%@", (unsigned)strtoul(k.UTF8String, NULL, 10), (unsigned long)g.count, hs);
     }
 
     // A1 global lookup oracle via sel6 UnMap: combine minted handles + v1 devOpen qwords + harvested sel0 phCands/sout values
@@ -404,19 +395,21 @@ static void p218_collect_int_ivars(id obj, NSString *tag, NSMutableDictionary<NS
     for (NSNumber *n in harvest) if (n.unsignedLongLongValue) [candSet addObject:n];
     NSMutableArray<NSNumber *> *ordered = [NSMutableArray arrayWithArray:@[@0ULL, @1ULL, @0xdeadbeefULL, @0xdeadbeefcafebabeULL]];
     for (NSNumber *n in candSet) if (![ordered containsObject:n]) [ordered addObject:n];
+    if (ordered.count > 48) [ordered removeObjectsInRange:NSMakeRange(48, ordered.count - 48)];
 
     // v3: self-discover integer handles inside our own loaded _ANEModel / _ANEInMemoryModel / _ANEClient objects
     NSMutableDictionary<NSString *, NSString *> *valToLabel = [NSMutableDictionary dictionary];
     NSMutableSet<NSNumber *> *seenObj = [NSMutableSet set];
-    p218_collect_int_ivars(client, @"_ANEClient", valToLabel, seenObj, 0);
+    (void)seenObj;
+    p218_collect_int_ivars(client, @"_ANEClient", valToLabel);
     for (NSArray *pair in clientModels) {
-        if (pair.count) p218_collect_int_ivars(pair[0], @"ANEModel", valToLabel, seenObj, 0);
+        if (pair.count) p218_collect_int_ivars(pair[0], @"ANEModel", valToLabel);
     }
-    for (id m in inMemModels) p218_collect_int_ivars(m, @"InMemModel", valToLabel, seenObj, 0);
+    for (id m in inMemModels) p218_collect_int_ivars(m, @"InMemModel", valToLabel);
     p218_log(@"Self-discovered %lu candidate integer values from model/client ivars (testing in side-effect-free sel6 oracle)", (unsigned long)valToLabel.count);
     NSUInteger addedIvar = 0;
     for (NSString *vk in valToLabel) {
-        if (ordered.count >= 320) break;
+        if (ordered.count >= 96) break;
         uint64_t v = strtoull(vk.UTF8String, NULL, 10);
         NSNumber *nn = @(v);
         if (![ordered containsObject:nn]) { [ordered addObject:nn]; addedIvar++; }

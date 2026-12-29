@@ -102,14 +102,14 @@ static void *p221_make_surf(int w, int h, int bpr) {
     return p221_sc((__bridge CFDictionaryRef)d);
 }
 
-static void p221_fill_pattern(void *s, uint8_t seed) {
+static void p221_fill_pattern(void *s, int h, uint8_t seed) {
     if (!s || !p221_lock || !p221_unlock || !p221_base) return;
     uint32_t sd = 0;
     if (p221_lock(s, 0, &sd) == 0) {
         uint8_t *b = (uint8_t *)p221_base(s);
         size_t bpr = p221_bpr ? p221_bpr(s) : 256;
         if (b) {
-            for (int y = 0; y < 16; y++) {
+            for (int y = 0; y < h; y++) {
                 uint8_t *row = b + (size_t)y * bpr;
                 for (int x = 0; x < 256; x++) row[x] = (uint8_t)(seed + y*7 + (x & 0x3f));
             }
@@ -147,7 +147,7 @@ static void p221_run_raw_case(uint32_t conn, NSString *label, void *src, void *d
     uint32_t sidSrc = p221_sid(src), sidDst = p221_sid(dst);
     size_t sbpr = p221_bpr ? p221_bpr(src) : 256;
     size_t dbpr = p221_bpr ? p221_bpr(dst) : 256;
-    p221_fill_pattern(src, 0x21);
+    p221_fill_pattern(src, h, 0x21);
     p221_fill_sentinel(dst, h);
 
     NSData *st = p221_make_stack(sidSrc, sidDst, 64, (uint32_t)h, 64, (uint32_t)h, 0x1000);
@@ -232,42 +232,63 @@ static void p221_run_raw_case(uint32_t conn, NSString *label, void *src, void *d
     int kr1 = svc ? p221_open(svc, mach_task_self(), 1, &c1) : -1;
     p221_log(@"IOServiceOpen type0 kr=0x%08x c=0x%x | type1 kr=0x%08x c=0x%x", (unsigned)kr0, (unsigned)c0, (unsigned)kr1, (unsigned)c1);
 
-    // Source surface 64x16 normal bpr=256
-    void *src = p221_make_surf(64, 16, 256);
-    uint32_t srcID = src ? p221_sid(src) : 0;
-    p221_log(@"Source 64x16 BGRA bpr=256 surface=%p id=%u", src, srcID);
+    // Source surface 64x16 normal bpr=256 (src height 16; cases pass dst height h <= 16 — use matching src height per case? Keep src surface height 16 and pass dst h — for small h use src full dims 16x? Better: build dedicated src per h bucket)
+    // Simpler & exact: create src per distinct height h used so stack dims match both src and dst surfaces exactly.
+    NSMutableArray *pitchNums = [NSMutableArray arrayWithObjects:@256, @1024, @4096, @8192, @16384, @32768, @65536, @131072, @262144, nil];
+    NSString *pfPath = [docs stringByAppendingPathComponent:@"p221_pitches.plist"];
+    if ([fm fileExistsAtPath:pfPath]) {
+        id pl = [NSPropertyListSerialization propertyListWithData:[NSData dataWithContentsOfFile:pfPath] options:0 format:nil error:nil];
+        if ([pl isKindOfClass:[NSArray class]] && [(NSArray *)pl count] > 0) {
+            NSMutableArray *tmp = [NSMutableArray array];
+            for (id e in (NSArray *)pl) {
+                int p = [e isKindOfClass:[NSString class]] ? (int)strtol([(NSString *)e UTF8String], NULL, 0) : [e intValue];
+                if (p >= 256 && p <= 1048576) [tmp addObject:@(p)];
+            }
+            if (tmp.count) pitchNums = tmp;
+        }
+        p221_log(@"Loaded AFC p221_pitches.plist -> %lu pitch values", (unsigned long)pitchNums.count);
+    }
 
-    // Raw sel1 runs on each opened connection type
+    // Run extended pitch matrix on t0 (and first 3 on t1 for cross-type parity)
     uint32_t conns[2] = { c0, c1 };
     const char *cn[2] = { "t0", "t1" };
-    int pitches[] = { 256, 1024, 4096, 8192, 16384, 32768 };
+    NSUInteger maxN = MIN(pitchNums.count, (NSUInteger)24);
     for (int t = 0; t < 2; t++) {
         uint32_t c = conns[t];
         if (!c) continue;
-        p221_log(@"-- raw sel1 matrix on conn %s (0x%x) --", cn[t], c);
-        for (int pi = 0; pi < 6 && !p221_abort; pi++) {
-            int bpr = pitches[pi];
-            void *dst = p221_make_surf(64, 16, bpr);
+        NSUInteger limit = (t == 0) ? maxN : MIN(maxN, (NSUInteger)3);
+        p221_log(@"-- raw sel1 matrix on conn %s (0x%x), cases=%lu --", cn[t], c, (unsigned long)limit);
+        for (NSUInteger pi = 0; pi < limit && !p221_abort; pi++) {
+            int bpr = [pitchNums[pi] intValue];
+            // adaptive height so mapped span bpr*h <= ~512KB (min h=4)
+            int h = 16;
+            if (bpr * h > 524288) h = 8;
+            if (bpr * h > 524288) h = 4;
+            void *srcH = p221_make_surf(64, h, 256);
+            void *dst = p221_make_surf(64, h, bpr);
             size_t actualBpr = (dst && p221_bpr) ? p221_bpr(dst) : 0;
-            p221_log(@"  created dst candidate bpr=%d surface=%p actualBPR=%zu (fully mapped span=%zu)", bpr, dst, actualBpr, actualBpr*16);
-            NSString *lbl = [NSString stringWithFormat:@"%s dstBPR=%d w64 h16", cn[t], bpr];
-            p221_run_raw_case(c, lbl, src, dst, 16);
+            p221_log(@"  created dst bpr=%d h=%d surface=%p actualBPR=%zu (mapped span=%zu) src=%p", bpr, h, dst, actualBpr, actualBpr*h, srcH);
+            NSString *lbl = [NSString stringWithFormat:@"%s dstBPR=%d w64 h%d", cn[t], bpr, h];
+            p221_run_raw_case(c, lbl, srcH, dst, h);
             if (dst) CFRelease(dst);
+            if (srcH) CFRelease(srcH);
         }
-        // flags=0 comparison on normal bpr=256 destination
+        // flags=0 baseline on small control surface 64x16 bpr=256
         if (!p221_abort) {
+            void *srcB = p221_make_surf(64, 16, 256);
             void *dstN = p221_make_surf(64, 16, 256);
-            if (dstN && src) {
+            if (dstN && srcB) {
                 uint8_t stBuf[0x1b0]; memset(stBuf, 0, sizeof(stBuf));
-                uint32_t sID = p221_sid(src), dID = p221_sid(dstN), w = 64, h = 16;
+                uint32_t sID = p221_sid(srcB), dID = p221_sid(dstN), w = 64, hh = 16;
                 memcpy(stBuf+0, &sID, 4); memcpy(stBuf+4, &dID, 4);
-                memcpy(stBuf+0x48, &w, 4); memcpy(stBuf+0x4c, &h, 4);
-                memcpy(stBuf+0x70, &w, 4); memcpy(stBuf+0x74, &h, 4);
-                p221_fill_pattern(src, 0x33); p221_fill_sentinel(dstN, 16);
+                memcpy(stBuf+0x48, &w, 4); memcpy(stBuf+0x4c, &hh, 4);
+                memcpy(stBuf+0x70, &w, 4); memcpy(stBuf+0x74, &hh, 4);
+                p221_fill_pattern(srcB, 16, 0x33); p221_fill_sentinel(dstN, 16);
                 int kr = p221_raw_sel1_timed(c, [NSData dataWithBytes:stBuf length:sizeof(stBuf)]);
                 p221_log(@"  sel1 %s flags=0 baseline dstBPR=256 -> kr=0x%08x", cn[t], (unsigned)kr);
             }
             if (dstN) CFRelease(dstN);
+            if (srcB) CFRelease(srcB);
         }
     }
 
@@ -277,11 +298,12 @@ static void p221_run_raw_case(uint32_t conn, NSString *label, void *src, void *d
     fn_acc_create pAccCreate = hS ? (fn_acc_create)dlsym(hS, "IOSurfaceAcceleratorCreate") : NULL;
     fn_acc_trans pAccTrans = hS ? (fn_acc_trans)dlsym(hS, "IOSurfaceAcceleratorTransformSurface") : NULL;
     p221_log(@"Framework dlsym IOSurfaceAcceleratorCreate=%p TransformSurface=%p", pAccCreate, pAccTrans);
-    if (pAccCreate && pAccTrans && src) {
+    if (pAccCreate && pAccTrans) {
+        void *src = p221_make_surf(64, 16, 256);
         void *acc = NULL;
         int krc = pAccCreate(NULL, NULL, &acc);
         void *dstF = p221_make_surf(64, 16, 256);
-        p221_fill_pattern(src, 0x55);
+        p221_fill_pattern(src, 16, 0x55);
         p221_fill_sentinel(dstF, 16);
         int krt = -1;
         if (krc == 0 && acc && dstF) {
@@ -295,9 +317,8 @@ static void p221_run_raw_case(uint32_t conn, NSString *label, void *src, void *d
         }
         p221_log(@"Framework baseline Create kr=0x%x acc=%p TransformSurface kr=0x%x dst nonEE=%d (note: framework may use queue/alt selector path; raw sel1 above is the direct user_transform_surface call)", krc, acc, krt, nonEE);
         if (dstF) CFRelease(dstF);
+        if (src) CFRelease(src);
     }
-
-    if (src) CFRelease(src);
     if (c0 && !p221_abort) p221_close(c0);
     if (c1 && !p221_abort) p221_close(c1);
     if (svc && p221_rel) p221_rel(svc);

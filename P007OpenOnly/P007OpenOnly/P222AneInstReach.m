@@ -170,7 +170,7 @@ static void p222_run_labeled(uint32_t conn, NSString *label, uint64_t baseHandle
     }
 }
 
-static void p222_load_and_test_base(uint32_t connT1, uint32_t connT4, const char *cname, id DescCls, id InMemCls) {
+static void p222_load_and_test_base(uint32_t svc, uint32_t connT1, uint32_t connT4, const char *cname, id DescCls, id InMemCls) {
     // Build exact push_v10 make_case(2, two_unit_chain=False) 2-proc symbolic mutable net.plist (law 35 / summary proven on 23F77)
     NSDictionary *inSpec = @{@"InputName": @"in0", @"Name": @"in0", @"InputType": @"Float16",
                              @"InputWidth": @4, @"InputHeight": @1, @"InputChannels": @4,
@@ -261,37 +261,85 @@ static void p222_load_and_test_base(uint32_t connT1, uint32_t connT4, const char
     p222_log(@"[%s] Door B symbolic mutable base compile=%d load=%d programHandle=0x%llx cErr=%@ lErr=%@",
              cname, (int)cok, (int)lok, (unsigned long long)h, cErr ?: @"nil", lErr ?: @"nil");
 
-    if (lok && h && connT1) {
-        // Collect procedure names from live modelAttributes procMap + known candidates
-        NSMutableArray<NSString *> *names = [NSMutableArray arrayWithArray:@[@"p0", @"net0", @"net"]];
+    if (lok && h) {
+        // Log modelAttributes keys and identifier candidates to aid future identifier-based lookup
         NSDictionary *mAttrs = nil;
         @try { mAttrs = [inMem valueForKey:@"modelAttributes"]; } @catch (__unused NSException *e) { mAttrs = nil; }
         NSDictionary *anef = [mAttrs[@"ANEFModelDescription"] isKindOfClass:[NSDictionary class]] ? mAttrs[@"ANEFModelDescription"] : nil;
         id pmap = anef[@"kANEFModelProcedureNameToIDMapKey"];
-        p222_log(@"[%s] procMap=%@", cname, pmap ?: @"nil");
+        p222_log(@"[%s] procMap=%@ | mAttrs keys=%@ | anef keys=%@", cname, pmap ?: @"nil",
+                 mAttrs ? [[mAttrs allKeys] sortedArrayUsingSelector:@selector(compare:)] : @[],
+                 anef ? [[anef allKeys] sortedArrayUsingSelector:@selector(compare:)] : @[]);
+
+        NSMutableArray<NSString *> *names = [NSMutableArray arrayWithArray:@[@"p0", @"net0", @"net"]];
         if ([pmap isKindOfClass:[NSDictionary class]]) {
             for (id k in [(NSDictionary *)pmap allKeys]) {
                 if ([k isKindOfClass:[NSString class]] && ![names containsObject:k]) [names addObject:k];
             }
         }
 
-        for (int ci = 0; ci < 2 && !p222_abort; ci++) {
-            uint32_t conn = (ci == 0) ? connT1 : connT4;
-            const char *cn = (ci == 0) ? "t1" : "t4";
+        // Epoch sync sweep: sel 0 ANE_DeviceOpen syncs [client+0xc0] = currentEpoch ONLY when inner vt+0x558
+        // DeviceOpen_gated (0x8736620) returns 0. Its sin+0 qword is looked up via 0x734cec as programHandle
+        // (0x7366c8 ldr x25,[sin]; 0x736864 bl 0x734cec). Sync proof = sel8 procCount=0x21 control flips from
+        // 0xe00002ee to non-0x2ee (expect 0x2c2 from 0x73ae00 entry check).
+        NSMutableArray<NSNumber *> *extraConns = [NSMutableArray array];
+        for (int i = 0; i < 6; i++) {
+            uint32_t ec = 0;
+            int ekr = p222_open(svc, mach_task_self(), 1, &ec);
+            p222_log(@"  extra fresh H11ANEIn t1 conn #%d: open kr=0x%x c=0x%x", i, (unsigned)ekr, ec);
+            if (ekr == 0 && ec) [extraConns addObject:@(ec)];
+        }
+
+        NSMutableArray<NSNumber *> *connsToTry = [NSMutableArray arrayWithArray:@[@(connT1), @(connT4)]];
+        [connsToTry addObjectsFromArray:extraConns];
+
+        int syncedRan = 0;
+        for (NSUInteger ci = 0; ci < connsToTry.count && !p222_abort; ci++) {
+            uint32_t conn = [connsToTry[ci] unsignedIntValue];
             if (!conn) continue;
-            p222_log(@"[%s] running sel8 base-found + proc-name matrix on H11ANEIn %s...", cname, cn);
-            // Wrong-name control with weightsCount=0 (skips .bin loop)
-            p222_run_labeled(conn, [NSString stringWithFormat:@"%s/%s wrong-proc wN=0", cname, cn], h, 1, 0, "no_such_proc", NULL, 0);
-            // Real candidate proc names with weightsCount=0 (skips .bin vnode/trust loop -> patchMutableInstanceProcedure)
-            int lim = (int)MIN((NSUInteger)names.count, (NSUInteger)6);
-            for (int ni = 0; ni < lim && !p222_abort; ni++) {
-                NSString *nm = names[ni];
-                NSString *lbl = [NSString stringWithFormat:@"%s/%s name='%@' wN=0", cname, cn, nm];
-                p222_run_labeled(conn, lbl, h, 1, 0, nm.UTF8String, NULL, 0);
+            p222_log(@"-- epoch sync trial on conn 0x%x (sel0 DeviceOpen sin+0=programHandle 0x%llx) --", conn, (unsigned long long)h);
+            for (int attempt = 0; attempt < 3 && !p222_abort; attempt++) {
+                uint8_t din[0x68]; uint8_t dout[0x68];
+                memset(din, 0, sizeof(din)); memset(dout, 0xAA, sizeof(dout));
+                memcpy(din, &h, 8);
+                size_t osz = sizeof(dout);
+                int krDO = p222_cs(conn, 0, din, sizeof(din), dout, &osz);
+                // immediate C1 probe on same conn
+                p222_reset_params();
+                uint32_t pc = 0x21; memcpy((uint8_t *)p222_params + 0x108, &pc, 4);
+                int krC1 = p222_sel8_timed(conn, 2);
+                p222_log(@"    attempt %d: DeviceOpen kr=0x%08x osz=%lu -> sel8 C1(procN=0x21) kr=0x%08x %s",
+                         attempt, (unsigned)krDO, (unsigned long)osz, (unsigned)krC1,
+                         (uint32_t)krC1 != 0xe00002eeu ? "<PAST EPOCH GATE!>" : "(still epoch gate 0x2ee)");
+                if (p222_abort) break;
+                if ((uint32_t)krC1 != 0xe00002eeu) {
+                    syncedRan++;
+                    // Run full matrix IMMEDIATELY on this epoch-synced connection before any ANE sleep advances epoch
+                    p222_run_labeled(conn, @"synced C1 procN=0x21 confirm", h, 0x21, 0, NULL, NULL, 0);
+                    p222_run_labeled(conn, @"synced C2 wN=5 confirm", h, 1, 5, NULL, NULL, 0);
+                    p222_run_labeled(conn, @"synced wrong-proc wN=0", h, 1, 0, "no_such_proc", NULL, 0);
+                    int lim = (int)MIN((NSUInteger)names.count, (NSUInteger)6);
+                    for (int ni = 0; ni < lim && !p222_abort; ni++) {
+                        NSString *nm = names[ni];
+                        NSString *lbl = [NSString stringWithFormat:@"synced name='%@' wN=0", nm];
+                        p222_run_labeled(conn, lbl, h, 1, 0, nm.UTF8String, NULL, 0);
+                    }
+                    if (!p222_abort)
+                        p222_run_labeled(conn, @"synced wN=1 nonexist .bin", h, 1, 1, names.firstObject.UTF8String, "/nonexistent_p222.bin", 0);
+                    break;   // done with this connection; try other conns to confirm cross-conn reproducibility
+                }
             }
-            // weightsCount=1 with nonexistent .bin path stage bracket (early vnode lookup fail expected)
-            p222_run_labeled(conn, [NSString stringWithFormat:@"%s/%s wN=1 nonexist .bin", cname, cn], h, 1, 1,
-                             names.firstObject.UTF8String, "/nonexistent_p222.bin", 0);
+        }
+        p222_log(@"[%s] epoch-sync summary: %d connection(s) reached past 0x2ee epoch gate.", cname, syncedRan);
+
+        // Close extra fresh conns cleanly (leave them open if abort/wedge)
+        if (!p222_abort) {
+            for (NSNumber *nc in extraConns) {
+                uint32_t cc = [nc unsignedIntValue];
+                if (cc) p222_close(cc);
+            }
+        } else {
+            extraConns = [NSMutableArray array];   // keep ports open on wedge (intentional small leak until force-quit)
         }
     }
 
@@ -396,7 +444,7 @@ static void p222_load_and_test_base(uint32_t connT1, uint32_t connT4, const char
     Class InMemCls = NSClassFromString(@"_ANEInMemoryModel");
     p222_log(@"Door B classes DescCls=%@ InMemCls=%@", DescCls ?: (id)@"nil", InMemCls ?: (id)@"nil");
     if (DescCls && InMemCls && t1 && !p222_abort) {
-        p222_load_and_test_base(t1, t4, "mp2_sym", DescCls, InMemCls);
+        p222_load_and_test_base(svc, t1, t4, "mp2_sym", DescCls, InMemCls);
     }
 
     p222_log(@"DONE p222 unarmed S0. Next (note 326): map initInfo stream bytes into x25 fields -> Phase A in-bounds 0x7bc89c reachability (before any armed Phase B canary OOB). hasKread=NO.");
