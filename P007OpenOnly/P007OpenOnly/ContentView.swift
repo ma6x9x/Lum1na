@@ -222,6 +222,7 @@ struct ContentView: View {
             "p220": "p220_vm_prot_oracle_log.txt",
             "p221": "p221_m2_pitch_log.txt",
             "p222": "p222_ane_inst_reach_log.txt",
+            "p223": "p223_ane_newinst_log.txt",
             "p017": "p017_legacy_confused_deputy_log.txt",
             "p024": "p024_necp_string_race_log.txt",
             "p025": "p025_necp_string_spray_log.txt",
