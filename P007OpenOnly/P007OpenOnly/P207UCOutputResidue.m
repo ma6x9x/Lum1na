@@ -855,7 +855,7 @@ static void *p209_spin_thread(void *arg) {
 
     NSFileManager *fm = [NSFileManager defaultManager];
     BOOL killSw = [fm fileExistsAtPath:[docs stringByAppendingPathComponent:@"p210_noarm.txt"]];
-    p210_log([NSString stringWithFormat:@"=== p210 session %@ BUILD p210-ane-newinst-and-open-census-v1 ===", LabLocalMilitaryNow() ?: @"?"]);
+    p210_log([NSString stringWithFormat:@"=== p210 session %@ BUILD p210-ane-newinst-and-open-census-v2-nsurl-fix ===", LabLocalMilitaryNow() ?: @"?"]);
     p210_log([NSString stringWithFormat:@"machine %@ os %@ killSw=%d hasKread=NO (non-destructive _ANEClient NewInstance + IOServiceOpen type census)", [LabDeviceProfile machine] ?: @"?", [LabDeviceProfile osversion] ?: @"?", (int)killSw]);
     if (killSw) { if (lfd >= 0) close(lfd); g_p210_lfd = -1; return @"p210 kill switch"; }
 
@@ -915,7 +915,9 @@ static void *p209_spin_thread(void *arg) {
 
     if (client && murl && [ModelCls respondsToSelector:mkSel]) {
         NSString *uk = [NSString stringWithFormat:@"p210-%u-%u", (unsigned)getpid(), (unsigned)time(NULL)];
-        loadedModel = ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(ModelCls, mkSel, murl, murl, uk, uk);
+        NSURL *murlObj = [NSURL fileURLWithPath:murl isDirectory:NO];
+        @try { loadedModel = ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(ModelCls, mkSel, murlObj, murlObj, uk, uk); }
+        @catch (NSException *ex) { p210_log([NSString stringWithFormat:@"[B1] modelAtURL exception %@: %@", ex.name ?: @"?", ex.reason ?: @"?"]); loadedModel = nil; }
         if (loadedModel) {
             NSError *lErr = nil;
             SEL ls = NSSelectorFromString(@"loadModel:options:qos:error:");
