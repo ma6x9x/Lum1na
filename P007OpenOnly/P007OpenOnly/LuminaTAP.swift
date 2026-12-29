@@ -194,6 +194,7 @@ enum LuminaTAP {
         case "p218":        result = P218AneCrossHandle.tap()
         case "p219":        result = P219JpegA2Bridge.tap()
         case "p220":        result = P220VmProtOracle.tap()
+        case "p221":        result = P221M2PitchProbe.tap()
         case "mindseed":    result = MindSeedCollector.shared.harvestTapLogs()
         case "p126b":       result = P126BDecmpfsEngage.tap()
         case "p187":        result = P187TargetHolder.tap()
