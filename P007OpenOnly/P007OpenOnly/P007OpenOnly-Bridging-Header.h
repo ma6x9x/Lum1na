@@ -213,3 +213,6 @@
 #import "SandboxRead.h"
 #import "Lum1naSurfaceKRW.h"
 #import "LabHeapAnchor.h"
+
+#import "P218AneCrossHandle.h"
+#import "P219JpegA2Bridge.h"
