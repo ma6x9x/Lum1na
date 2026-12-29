@@ -93,6 +93,7 @@ struct FilesPane: View {
     @State private var info: FileItem?
     @State private var status: String?
     @State private var confirmDelete: FileItem?
+    @State private var confirmBatchDelete = false
     @State private var searchText = ""
     @State private var selecting = false
     @State private var selection = Set<String>()
@@ -132,6 +133,10 @@ struct FilesPane: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
+            if selecting {
+                selectionBar
+            }
+
             if !clipboard.isEmpty {
                 clipboardBar
             }
@@ -145,12 +150,26 @@ struct FilesPane: View {
             .scrollContentBackground(.hidden)
             .refreshable { browser.reload() }
         }
+        .onChange(of: browser.path) { _, _ in
+            selection.removeAll()
+            selecting = false
+        }
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
-                Button { showImporter = true } label: {
-                    Image(systemName: "square.and.arrow.down")
-                }.tint(T.ember)
+                if selecting {
+                    Button("Done") { exitSelection() }.tint(T.ember)
+                } else {
+                    Button { showImporter = true } label: {
+                        Image(systemName: "square.and.arrow.down")
+                    }.tint(T.ember)
+                }
                 Menu {
+                    Button {
+                        if selecting { exitSelection() } else { selecting = true }
+                    } label: {
+                        Label(selecting ? "Done selecting" : "Select multiple",
+                              systemImage: selecting ? "checkmark.circle.fill" : "checkmark.circle")
+                    }
                     Button { jumpShown = true } label: { Label(t("files.jump"), systemImage: "arrow.right.to.line") }
                     Button { newFolderShown = true } label: { Label(t("files.newFolder"), systemImage: "folder.badge.plus") }
                     Button { newFileShown = true } label: { Label("New file", systemImage: "doc.badge.plus") }
@@ -239,6 +258,12 @@ struct FilesPane: View {
             Button(t("files.cancel"), role: .cancel) { confirmDelete = nil }
         } message: {
             Text(confirmDelete?.path ?? "")
+        }
+        .alert("Delete \(selection.count) item(s)?", isPresented: $confirmBatchDelete) {
+            Button(t("files.delete"), role: .destructive) { deleteSelected() }
+            Button(t("files.cancel"), role: .cancel) {}
+        } message: {
+            Text("Deletes the selected items from \(browser.path). This cannot be undone.")
         }
         .fileImporter(isPresented: $showImporter,
                       allowedContentTypes: [.data],
@@ -332,6 +357,15 @@ struct FilesPane: View {
                 Pill(text: t("files.readonly"), color: T.warn)
             }
 
+            Button { selecting ? exitSelection() : startSelection() } label: {
+                Text(selecting ? "Cancel" : "Select")
+                    .font(.system(size: 12, weight: .semibold))
+                    .padding(.horizontal, 8).padding(.vertical, 4)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(T.ember.opacity(0.16)))
+            }
+            .tint(T.ember)
+            .buttonStyle(.plain)
+
             Button { browser.reload() } label: {
                 Image(systemName: "arrow.clockwise").font(.system(size: 12, weight: .bold))
             }.tint(T.ember)
@@ -361,17 +395,29 @@ struct FilesPane: View {
     }
 
     private var clipboardBar: some View {
-        HStack(spacing: 8) {
-            Image(systemName: clipboard.mode == .copy ? "doc.on.doc" : "arrow.right.doc.on.clipboard")
-                .font(.system(size: 11))
-                .foregroundColor(T.info)
-            Text("\(clipboard.paths.count) · \(clipboard.mode == .copy ? t("files.copy") : t("files.move"))")
-                .font(T.monoSm).foregroundColor(.white.opacity(0.6))
-            Spacer()
-            Button(t("files.paste")) { paste() }
-                .font(.system(size: 11, weight: .semibold)).tint(T.ember)
-            Button(t("files.cancel")) { clipboard.clear() }
-                .font(.system(size: 11)).tint(.white.opacity(0.4))
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(spacing: 8) {
+                Image(systemName: clipboard.mode == .copy ? "doc.on.doc" : "arrow.right.doc.on.clipboard")
+                    .font(.system(size: 11))
+                    .foregroundColor(T.info)
+                Text("\(clipboard.paths.count) staged · \(clipboard.mode == .copy ? t("files.copy") : t("files.move"))")
+                    .font(T.monoSm).foregroundColor(.white.opacity(0.75))
+                Spacer()
+                Button { paste() } label: {
+                    Label("\(t("files.paste")) here", systemImage: "doc.badge.plus")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 10).padding(.vertical, 5)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(T.ember))
+                }
+                .buttonStyle(.plain)
+                Button(t("files.cancel")) { clipboard.clear() }
+                    .font(.system(size: 11)).tint(.white.opacity(0.4))
+            }
+            Text("Staged from another folder? Navigate to the destination above and tap Paste here.")
+                .font(.system(size: 10))
+                .foregroundColor(.white.opacity(0.38))
+                .lineLimit(1)
         }
         .padding(.horizontal, 12).padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 9).fill(T.info.opacity(0.1)))
@@ -379,13 +425,83 @@ struct FilesPane: View {
         .padding(.horizontal, 16).padding(.bottom, 8)
     }
 
+    private var allVisibleSelected: Bool {
+        !visible.isEmpty && visible.allSatisfy { selection.contains($0.path) }
+    }
+
+    private var selectionBar: some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Text("\(selection.count) selected")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(.white.opacity(0.85))
+                Spacer()
+                Button(allVisibleSelected ? "Deselect all" : "Select all") {
+                    if allVisibleSelected {
+                        for item in visible { selection.remove(item.path) }
+                    } else {
+                        for item in visible { selection.insert(item.path) }
+                    }
+                }
+                .font(.system(size: 12, weight: .semibold)).tint(T.ember)
+            }
+            HStack(spacing: 8) {
+                Button { stageSelected(mode: .move) } label: {
+                    Label("Move \(selection.count)", systemImage: "arrow.right.doc.on.clipboard")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .frame(maxWidth: .infinity).padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(selection.isEmpty ? T.ember.opacity(0.3) : T.ember))
+                }
+                .buttonStyle(.plain)
+                .disabled(selection.isEmpty)
+
+                Button { stageSelected(mode: .copy) } label: {
+                    Label("Copy \(selection.count)", systemImage: "doc.on.doc")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(T.ember)
+                        .frame(maxWidth: .infinity).padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(T.ember.opacity(selection.isEmpty ? 0.06 : 0.18)))
+                }
+                .buttonStyle(.plain)
+                .disabled(selection.isEmpty)
+
+                Button { confirmBatchDelete = true } label: {
+                    Image(systemName: "trash")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(T.bad)
+                        .padding(.horizontal, 14).padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(T.bad.opacity(selection.isEmpty ? 0.06 : 0.18)))
+                }
+                .buttonStyle(.plain)
+                .disabled(selection.isEmpty)
+            }
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
+        .background(RoundedRectangle(cornerRadius: 10).fill(T.ember.opacity(0.09)))
+        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(T.ember.opacity(0.28), lineWidth: 1))
+        .padding(.horizontal, 16).padding(.bottom, 8)
+    }
+
     // MARK: Row
 
     private func row(_ item: FileItem) -> some View {
-        Button {
-            if item.isDirectory { browser.enter(item) } else { preview = item }
+        let isSel = selection.contains(item.path)
+        return Button {
+            if selecting {
+                if isSel { selection.remove(item.path) } else { selection.insert(item.path) }
+            } else if item.isDirectory {
+                browser.enter(item)
+            } else {
+                preview = item
+            }
         } label: {
             HStack(spacing: 10) {
+                if selecting {
+                    Image(systemName: isSel ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundColor(isSel ? T.ember : .white.opacity(0.32))
+                }
                 Image(systemName: item.icon)
                     .font(.system(size: 13))
                     .foregroundColor(item.isDirectory ? T.ember : .white.opacity(0.4))
@@ -413,8 +529,12 @@ struct FilesPane: View {
                 }
             }
         }
-        .listRowBackground(T.panel)
+        .listRowBackground(selecting && isSel ? T.ember.opacity(0.13) : T.panel)
         .contextMenu {
+            Button {
+                if !selecting { startSelection() }
+                selection.insert(item.path)
+            } label: { Label("Select multiple", systemImage: "checkmark.circle") }
             Button { info = item } label: { Label(t("files.info"), systemImage: "info.circle") }
             Button {
                 renameTarget = item
@@ -532,14 +652,57 @@ struct FilesPane: View {
 
     // MARK: Operations
 
+    private func startSelection() {
+        selecting = true
+        selection.removeAll()
+    }
+
+    private func exitSelection() {
+        selecting = false
+        selection.removeAll()
+    }
+
+    private func stageSelected(mode: FileClipboard.Mode) {
+        let paths = selection.sorted()
+        guard !paths.isEmpty else { return }
+        clipboard.stage(paths, mode: mode)
+        exitSelection()
+        status = mode == .move
+            ? "→ Staged \(paths.count) item(s) to move — navigate to the destination folder and tap \"Paste here\""
+            : "→ Staged \(paths.count) item(s) to copy — navigate to the destination folder and tap \"Paste here\""
+    }
+
+    private func deleteSelected() {
+        let fm = FileManager.default
+        let paths = selection.sorted()
+        var ok = 0
+        var failed: [String] = []
+        for p in paths {
+            do {
+                try fm.removeItem(atPath: p)
+                ok += 1
+            } catch {
+                failed.append("\((p as NSString).lastPathComponent): \(error.localizedDescription)")
+            }
+        }
+        browser.reload()
+        if failed.isEmpty {
+            exitSelection()
+            status = "✓ Deleted \(ok) item(s)"
+        } else {
+            status = "Deleted \(ok) · \(failed.count) failed — \(failed.first ?? "")"
+        }
+    }
+
     private func paste() {
         let fm = FileManager.default
         var ok = 0
+        var skippedSame = 0
         var failed: [String] = []
         for source in clipboard.paths {
             let name = (source as NSString).lastPathComponent
             let dest = (browser.path as NSString).appendingPathComponent(name)
-            guard dest != source else { continue }
+            guard dest != source else { skippedSame += 1; continue }
             do {
                 if fm.fileExists(atPath: dest) {
                     // never silently overwrite
@@ -571,8 +734,13 @@ struct FilesPane: View {
         }
         browser.reload()
         if failed.isEmpty {
-            status = "✓ \(clipboard.mode == .copy ? t("files.copied") : t("files.moved")) \(ok)"
-            clipboard.clear()
+            if skippedSame > 0 && ok == 0 {
+                status = "Already in this folder (\(skippedSame) skipped) — open a destination folder first, then tap Paste here. Still staged."
+            } else {
+                status = "✓ \(clipboard.mode == .copy ? t("files.copied") : t("files.moved")) \(ok)"
+                    + (skippedSame > 0 ? " (\(skippedSame) skipped — already here)" : "")
+                clipboard.clear()
+            }
         } else {
             status = failed.joined(separator: " · ")
         }
