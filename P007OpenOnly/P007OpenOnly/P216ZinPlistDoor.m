@@ -28,6 +28,7 @@
 #include <mach/mach_time.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
+#include <pthread.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -36,6 +37,7 @@
 #include <unistd.h>
 
 static int p216_log_fd = -1;
+static pthread_mutex_t p216_log_mu = PTHREAD_MUTEX_INITIALIZER;
 
 static double p216_now_ms(void) {
     static mach_timebase_info_data_t tb;
@@ -46,7 +48,6 @@ static double p216_now_ms(void) {
 
 static void p216_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void p216_log(const char *fmt, ...) {
-    if (p216_log_fd < 0) return;
     char buf[4600];
     va_list ap;
     va_start(ap, fmt);
@@ -55,12 +56,28 @@ static void p216_log(const char *fmt, ...) {
     if (n <= 0) return;
     if (n >= (int)sizeof(buf)) n = (int)sizeof(buf) - 1;
     buf[n++] = '\n';
-    ssize_t wr = write(p216_log_fd, buf, (size_t)n);
-    (void)wr;
+    pthread_mutex_lock(&p216_log_mu);
+    if (p216_log_fd >= 0) {
+        ssize_t wr = write(p216_log_fd, buf, (size_t)n);
+        (void)wr;
+        fcntl(p216_log_fd, F_FULLFSYNC);
+    }
+    pthread_mutex_unlock(&p216_log_mu);
 }
 
 static void p216_flush(void) {
+    pthread_mutex_lock(&p216_log_mu);
     if (p216_log_fd >= 0) fcntl(p216_log_fd, F_FULLFSYNC);
+    pthread_mutex_unlock(&p216_log_mu);
+}
+
+static void p216_close_log(void) {
+    pthread_mutex_lock(&p216_log_mu);
+    if (p216_log_fd >= 0) {
+        close(p216_log_fd);
+        p216_log_fd = -1;
+    }
+    pthread_mutex_unlock(&p216_log_mu);
 }
 
 static void p216_write_jsonl(NSString *path, NSDictionary *obj) {
@@ -206,89 +223,118 @@ static void p216_log_local_dir(id inMem, NSString *caseName, NSString *docs, NSS
         }
 
         p216_log("--- Case %s (net=%luB opt=%luB weightsFiles=%lu) ---", cn.UTF8String, (unsigned long)netData.length, (unsigned long)optData.length, (unsigned long)weightsDict.count);
-        id desc = nil, inMem = nil;
-        @try {
-            SEL mkD = NSSelectorFromString(@"modelWithNetworkDescription:weights:optionsPlist:");
-            desc = ((id (*)(id, SEL, id, id, id))objc_msgSend)(DescCls, mkD, netData, weightsDict, optData);
-            SEL mkI = NSSelectorFromString(@"inMemoryModelWithDescriptor:");
-            inMem = desc ? ((id (*)(id, SEL, id))objc_msgSend)(InMemCls, mkI, desc) : nil;
-        } @catch (NSException *e) {
-            p216_log("  descriptor/inMem exception %s: %s", e.name.UTF8String, p216_clean(e.reason, 200).UTF8String);
-        }
-        if (!inMem) {
-            p216_log("  desc=%p inMem=nil — skipping", (__bridge void *)desc);
-            [records addObject:@{ @"case": cn, @"compileOk": @NO, @"loadOk": @NO, @"note": @"nil inMem/desc" }];
-            continue;
-        }
 
-        SEL cSel = NSSelectorFromString(@"compileWithQoS:options:error:");
-        SEL lSel = NSSelectorFromString(@"loadWithQoS:options:error:");
-        SEL uSel = NSSelectorFromString(@"unloadWithQoS:error:");
-
-        NSError *ce = nil;
-        BOOL cok = NO;
-        @try {
-            cok = ((BOOL (*)(id, SEL, unsigned long, id, NSError **))objc_msgSend)(inMem, cSel, 1, compileOpts, &ce);
-        } @catch (NSException *e) {
-            p216_log("  compileWithQoS exception %s: %s", e.name.UTF8String, p216_clean(e.reason, 200).UTF8String);
-        }
-        if (cok) compileOkN++;
-        BOOL compExists = [inMem respondsToSelector:NSSelectorFromString(@"compiledModelExists")]
-            ? ((BOOL (*)(id, SEL))objc_msgSend)(inMem, NSSelectorFromString(@"compiledModelExists")) : NO;
-        id mdl = p216_msg0(inMem, "model");
-        NSDictionary *mAttrs = [p216_msg0(mdl, "modelAttributes") isKindOfClass:[NSDictionary class]] ? p216_msg0(mdl, "modelAttributes") : nil;
-        id errList = mAttrs[@"ErrorList"];
-        p216_log("  compileWithQoS ok=%d compiledExists=%d handle=0x%llx err=(%s)",
-                 cok, compExists, (unsigned long long)((uint64_t (*)(id, SEL))objc_msgSend)(inMem, NSSelectorFromString(@"programHandle")),
-                 p216_err_full(ce).UTF8String);
-        p216_log("  modelAttributes keys=%s ErrorList=%s", [[mAttrs.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","].UTF8String,
-                 p216_clean([errList description], 2200).UTF8String);
-        p216_log_local_dir(inMem, cn, docs, @"postCompile");
-
-        BOOL lok = NO;
-        uint64_t hh = 0;
-        int procCount = -1;
-        if (cok || compExists) {
-            NSError *le = nil;
+        // Run each case on a concurrent worker with hard timeouts so a wedged ANECompilerService
+        // (or launchd respawn throttle after repeated crashes) can never block all later cases.
+        __block NSMutableDictionary *res = [@{ @"case": cn, @"compileOk": @NO, @"loadOk": @NO } mutableCopy];
+        __block NSString *resCErr = nil;
+        dispatch_semaphore_t sem = dispatch_semaphore_create(0);
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            id desc = nil, inMem = nil;
             @try {
-                lok = ((BOOL (*)(id, SEL, unsigned long, id, NSError **))objc_msgSend)(inMem, lSel, 1, loadOpts, &le);
+                SEL mkD = NSSelectorFromString(@"modelWithNetworkDescription:weights:optionsPlist:");
+                desc = ((id (*)(id, SEL, id, id, id))objc_msgSend)(DescCls, mkD, netData, weightsDict, optData);
+                SEL mkI = NSSelectorFromString(@"inMemoryModelWithDescriptor:");
+                inMem = desc ? ((id (*)(id, SEL, id))objc_msgSend)(InMemCls, mkI, desc) : nil;
             } @catch (NSException *e) {
-                p216_log("  loadWithQoS exception %s: %s", e.name.UTF8String, p216_clean(e.reason, 200).UTF8String);
+                p216_log("  descriptor/inMem exception %s: %s", e.name.UTF8String, p216_clean(e.reason, 200).UTF8String);
             }
-            hh = ((uint64_t (*)(id, SEL))objc_msgSend)(inMem, NSSelectorFromString(@"programHandle"));
+            if (!inMem) {
+                p216_log("  desc=%p inMem=nil — skipping", (__bridge void *)desc);
+                res[@"note"] = @"nil inMem/desc";
+                dispatch_semaphore_signal(sem);
+                return;
+            }
+
+            SEL cSel = NSSelectorFromString(@"compileWithQoS:options:error:");
+            SEL lSel = NSSelectorFromString(@"loadWithQoS:options:error:");
+            SEL uSel = NSSelectorFromString(@"unloadWithQoS:error:");
+
+            NSError *ce = nil;
+            BOOL cok = NO;
+            double ct0 = p216_now_ms();
+            p216_log("  compile start");
+            @try {
+                cok = ((BOOL (*)(id, SEL, unsigned long, id, NSError **))objc_msgSend)(inMem, cSel, 1, compileOpts, &ce);
+            } @catch (NSException *e) {
+                p216_log("  compileWithQoS exception %s: %s", e.name.UTF8String, p216_clean(e.reason, 200).UTF8String);
+            }
+            double cdt = p216_now_ms() - ct0;
+            BOOL compExists = [inMem respondsToSelector:NSSelectorFromString(@"compiledModelExists")]
+                ? ((BOOL (*)(id, SEL))objc_msgSend)(inMem, NSSelectorFromString(@"compiledModelExists")) : NO;
+            id mdl = p216_msg0(inMem, "model");
+            NSDictionary *mAttrs = [p216_msg0(mdl, "modelAttributes") isKindOfClass:[NSDictionary class]] ? p216_msg0(mdl, "modelAttributes") : nil;
+            id errList = mAttrs[@"ErrorList"];
+            p216_log("  compileWithQoS ok=%d (%.0fms) compiledExists=%d handle=0x%llx err=(%s)",
+                     cok, cdt, compExists, (unsigned long long)((uint64_t (*)(id, SEL))objc_msgSend)(inMem, NSSelectorFromString(@"programHandle")),
+                     p216_err_full(ce).UTF8String);
+            p216_log("  modelAttributes keys=%s ErrorList=%s", [[mAttrs.allKeys sortedArrayUsingSelector:@selector(compare:)] componentsJoinedByString:@","].UTF8String,
+                     p216_clean([errList description], 2200).UTF8String);
+            p216_log_local_dir(inMem, cn, docs, @"postCompile");
+
+            BOOL lok = NO;
+            uint64_t hh = 0;
+            int procCount = -1;
+            if (cok || compExists) {
+                NSError *le = nil;
+                double lt0 = p216_now_ms();
+                @try {
+                    lok = ((BOOL (*)(id, SEL, unsigned long, id, NSError **))objc_msgSend)(inMem, lSel, 1, loadOpts, &le);
+                } @catch (NSException *e) {
+                    p216_log("  loadWithQoS exception %s: %s", e.name.UTF8String, p216_clean(e.reason, 200).UTF8String);
+                }
+                double ldt = p216_now_ms() - lt0;
+                hh = ((uint64_t (*)(id, SEL))objc_msgSend)(inMem, NSSelectorFromString(@"programHandle"));
+                NSDictionary *la = [p216_msg0(inMem, "modelAttributes") isKindOfClass:[NSDictionary class]] ? p216_msg0(inMem, "modelAttributes") : nil;
+                NSDictionary *anef = [la[@"ANEFModelDescription"] isKindOfClass:[NSDictionary class]] ? la[@"ANEFModelDescription"] : nil;
+                NSArray *procs = [anef[@"ANEFModelProcedures"] isKindOfClass:[NSArray class]] ? anef[@"ANEFModelProcedures"] : nil;
+                if (procs) procCount = (int)procs.count;
+                id mapKeys = anef[@"kANEFModelProcedureNameToIDMapKey"];
+                p216_log("  loadWithQoS ok=%d (%.0fms) handle=0x%llx procCount=%d procMap=%s err=(%s)",
+                         lok, ldt, (unsigned long long)hh, procCount, p216_clean([mapKeys description], 700).UTF8String, p216_err_full(le).UTF8String);
+                p216_log_local_dir(inMem, cn, docs, @"postLoad");
+
+                // Unload cleanly — never leave handles open.
+                @try {
+                    NSError *ue = nil;
+                    BOOL uok = ((BOOL (*)(id, SEL, unsigned long, NSError **))objc_msgSend)(inMem, uSel, 1, &ue);
+                    p216_log("  unloadWithQoS ok=%d err=(%s)", uok, p216_err_full(ue).UTF8String);
+                } @catch (NSException *e) {
+                    p216_log("  unloadWithQoS exception %s", e.name.UTF8String);
+                }
+            } else {
+                p216_log("  loadWithQoS skipped (compile failed and no compiled cache)");
+            }
+
+            res[@"compileOk"] = @(cok);
+            res[@"loadOk"] = @(lok);
+            res[@"handle"] = [NSString stringWithFormat:@"0x%llx", (unsigned long long)hh];
+            res[@"procCount"] = @(procCount);
+            res[@"compileErr"] = p216_clean(p216_err_full(ce), 900);
+            res[@"compileMs"] = @((int)cdt);
+            dispatch_semaphore_signal(sem);
+        });
+
+        // Outer per-case timeout: compile+load+unload normally takes <5s; 25s cap catches wedged service.
+        long wres = dispatch_semaphore_wait(sem, dispatch_time(DISPATCH_TIME_NOW, (int64_t)(25.0 * NSEC_PER_SEC)));
+        if (wres == 0) {
+            BOOL cok = [res[@"compileOk"] boolValue];
+            BOOL lok = [res[@"loadOk"] boolValue];
+            if (cok) compileOkN++;
             if (lok) loadOkN++;
-            NSDictionary *la = [p216_msg0(inMem, "modelAttributes") isKindOfClass:[NSDictionary class]] ? p216_msg0(inMem, "modelAttributes") : nil;
-            NSDictionary *anef = [la[@"ANEFModelDescription"] isKindOfClass:[NSDictionary class]] ? la[@"ANEFModelDescription"] : nil;
-            NSArray *procs = [anef[@"ANEFModelProcedures"] isKindOfClass:[NSArray class]] ? anef[@"ANEFModelProcedures"] : nil;
-            if (procs) procCount = (int)procs.count;
-            id mapKeys = anef[@"kANEFModelProcedureNameToIDMapKey"];
-            p216_log("  loadWithQoS ok=%d handle=0x%llx procCount=%d procMap=%s err=(%s)",
-                     lok, (unsigned long long)hh, procCount, p216_clean([mapKeys description], 700).UTF8String, p216_err_full(le).UTF8String);
-            p216_log_local_dir(inMem, cn, docs, @"postLoad");
-
-            // Unload cleanly — never leave handles open.
-            @try {
-                NSError *ue = nil;
-                BOOL uok = ((BOOL (*)(id, SEL, unsigned long, NSError **))objc_msgSend)(inMem, uSel, 1, &ue);
-                p216_log("  unloadWithQoS ok=%d err=(%s)", uok, p216_err_full(ue).UTF8String);
-            } @catch (NSException *e) {
-                p216_log("  unloadWithQoS exception %s", e.name.UTF8String);
-            }
+            resCErr = res[@"compileErr"];
+            [records addObject:res];
         } else {
-            p216_log("  loadWithQoS skipped (compile failed and no compiled cache)");
+            p216_log("  [TIMEOUT] case exceeded 25000ms — abandoning worker, continuing to next case");
+            [records addObject:@{ @"case": cn, @"compileOk": @NO, @"loadOk": @NO, @"note": @"outer 25s timeout" }];
         }
-
-        [records addObject:@{
-            @"case": cn, @"compileOk": @(cok), @"loadOk": @(lok),
-            @"handle": [NSString stringWithFormat:@"0x%llx", (unsigned long long)hh],
-            @"procCount": @(procCount),
-            @"compileErr": p216_clean(p216_err_full(ce), 900)
-        }];
         p216_flush();
+        // Cooldown so repeated ANECompilerService crashes don't trip launchd respawn penalty box.
+        usleep((useconds_t)((resCErr.length || wres != 0) ? 3.0 : 0.5) * 1000000.0);
     }
 
     p216_log("DONE hasKread=NO compileOkCases=%d loadOkCases=%d total=%lu. Log p216_zin_door_log.txt", compileOkN, loadOkN, (unsigned long)cases.count);
-    close(p216_log_fd); p216_log_fd = -1;
+    p216_close_log();
 
     NSString *jp = [docs stringByAppendingPathComponent:@"lumina_mind/tap_records_p216.jsonl"];
     p216_write_jsonl(jp, @{
