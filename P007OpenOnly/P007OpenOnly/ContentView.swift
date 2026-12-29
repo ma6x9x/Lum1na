@@ -223,6 +223,7 @@ struct ContentView: View {
             "p221": "p221_m2_pitch_log.txt",
             "p222": "p222_ane_inst_reach_log.txt",
             "p223": "p223_ane_newinst_log.txt",
+            "p224": "p224_ane_model_load_log.txt",
             "p017": "p017_legacy_confused_deputy_log.txt",
             "p024": "p024_necp_string_race_log.txt",
             "p025": "p025_necp_string_spray_log.txt",

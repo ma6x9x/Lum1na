@@ -197,6 +197,7 @@ enum LuminaTAP {
         case "p221":        result = P221M2PitchProbe.tap()
         case "p222":        result = P222AneInstReach.tap()
         case "p223":        result = P223AneNewInstance.tap()
+        case "p224":        result = P224AneModelLoadMatrix.tap()
         case "mindseed":    result = MindSeedCollector.shared.harvestTapLogs()
         case "p126b":       result = P126BDecmpfsEngage.tap()
         case "p187":        result = P187TargetHolder.tap()
