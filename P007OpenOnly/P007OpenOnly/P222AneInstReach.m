@@ -1,5 +1,8 @@
 // P222AneInstReach.m — p222: iPhone12 (iPhone13,2 / 23F77 ONLY) Probe S0 from note 326 §6.1:
-// Unarmed, zero-OOB, non-racing ANE_ProgramCreateInstance (H11ANEIn sel 8) reachability & stage mapper.
+// Unarmed, zero-OOB, non-racing ANE_ProgramCreateInstance reachability & stage mapper.
+// v3 correction (device IOLog + static): 0x7cbfa30 = 17-row Table A (sel8=ProgramCreateInstance); 0x7cbfcd8 = 9-row Table B
+// (sel8=ChainingSetActiveProcedure). H11ANEIn types 1/4 use Table B. v3 fingerprints Table A safely (sel 11 scalarInCount=0 -> 0x2c2 on A, 0x2c7 on B),
+// finds openable Table A types across H11ANEIn 0..5 and ANEDriver 0..3, syncs epoch via sel0 DeviceOpen, runs S0 matrix.
 //
 // Verified ABI on 23F77 (law 33 device + note 326 table 0x7cbfa30):
 //   H11ANEIn types 1 and 4 IOServiceOpen kr=0 (device-proven law 33); sel 8 structIn=0x20, structOut=0,
@@ -155,9 +158,11 @@ static void p222_run_labeled(uint32_t conn, NSString *label, uint64_t baseHandle
     kr = p222_sel8_timed(conn, 2);
     int non41 = 0; uint64_t oq = 0, p0a = 0;
     p222_out_stats(&non41, &oq, &p0a);
-    p222_log(@"  [%@] handle=0x%llx procN=%u wN=%u name='%s' wpath='%s' -> kr=0x%08x outNon41=%d out[0]=0x%llx params[0]after=0x%llx%@",
+    int pNonZero = 0;
+    for (size_t i = 0; i < 0x400; i++) if (((uint8_t *)p222_params)[i] != 0) pNonZero++;
+    p222_log(@"  [%@] handle=0x%llx procN=%u wN=%u name='%s' wpath='%s' -> kr=0x%08x outNon41=%d out[0]=0x%llx params[0]after=0x%llx paramsNZ400=%d%@",
              label, (unsigned long long)baseHandle, procCount, weightsCount, procName ?: "(none)", wpath ?: "(none)",
-             (unsigned)kr, non41, (unsigned long long)oq, (unsigned long long)p0a,
+             (unsigned)kr, non41, (unsigned long long)oq, (unsigned long long)p0a, pNonZero,
              non41 > 0 ? @" <OUT OVERWRITTEN = base-found/instance-alloc reached>" : @"");
 
     // Cleanup if an instance handle distinct from base handle appears and out was overwritten
@@ -170,7 +175,26 @@ static void p222_run_labeled(uint32_t conn, NSString *label, uint64_t baseHandle
     }
 }
 
+// Side-effect-free Table A (17 methods, 0x7cbfa30) vs Table B (9 methods, 0x7cbfcd8) fingerprint via IOConnectCallMethod:
+//   sel 11 on Table A is wrapper 0x8758ca8: ldr x2,[args,#0x10] (scalarInputCount) -> cbz x2 -> mov w0,#0x2c2 (0x8758d9c)
+//   BEFORE any pointer deref when scalarInputCount == 0. Verified static instruction-by-instruction on 23F77.
+//   sel 11 on Table B (only 9 rows 0..8) is out of table range -> dispatchExternalMethod returns 0xe00002c7 (Unsupported).
+//   sel 9 on Table A is wrapper 0x8758a28: reads [in+8] (inside our 64B zeroed in buffer) and compares to non-zero constant,
+//   b.ne mismatch path before touching handles. Table B has no sel 9 -> 0x2c7.
+static void p222_fingerprint_conn(uint32_t conn, int *kr11Out, int *kr9Out) {
+    uint8_t inb[64]; uint8_t outb[64];
+    memset(inb, 0, sizeof(inb)); memset(outb, 0xAA, sizeof(outb));
+    size_t osz11 = sizeof(outb), osz9 = sizeof(outb);
+    uint64_t scDummy = 0; uint32_t scOut = 0;
+    *kr11Out = p222_cm(conn, 11, NULL, 0, inb, sizeof(inb), &scDummy, &scOut, outb, &osz11);
+    memset(outb, 0xAA, sizeof(outb)); osz9 = sizeof(outb); scOut = 0;
+    *kr9Out = p222_cm(conn, 9, NULL, 0, inb, sizeof(inb), &scDummy, &scOut, outb, &osz9);
+}
+
+typedef struct { uint32_t svc; const char *svcName; uint32_t type; } P222OpenCand;
+
 static void p222_load_and_test_base(uint32_t svc, uint32_t connT1, uint32_t connT4, const char *cname, id DescCls, id InMemCls) {
+    (void)connT1; (void)connT4;
     // Build exact push_v10 make_case(2, two_unit_chain=False) 2-proc symbolic mutable net.plist (law 35 / summary proven on 23F77)
     NSDictionary *inSpec = @{@"InputName": @"in0", @"Name": @"in0", @"InputType": @"Float16",
                              @"InputWidth": @4, @"InputHeight": @1, @"InputChannels": @4,
@@ -278,68 +302,119 @@ static void p222_load_and_test_base(uint32_t svc, uint32_t connT1, uint32_t conn
             }
         }
 
-        // Epoch sync sweep: sel 0 ANE_DeviceOpen syncs [client+0xc0] = currentEpoch ONLY when inner vt+0x558
-        // DeviceOpen_gated (0x8736620) returns 0. Its sin+0 qword is looked up via 0x734cec as programHandle
-        // (0x7366c8 ldr x25,[sin]; 0x736864 bl 0x734cec). Sync proof = sel8 procCount=0x21 control flips from
-        // 0xe00002ee to non-0x2ee (expect 0x2c2 from 0x73ae00 entry check).
-        NSMutableArray<NSNumber *> *extraConns = [NSMutableArray array];
-        for (int i = 0; i < 6; i++) {
-            uint32_t ec = 0;
-            int ekr = p222_open(svc, mach_task_self(), 1, &ec);
-            p222_log(@"  extra fresh H11ANEIn t1 conn #%d: open kr=0x%x c=0x%x", i, (unsigned)ekr, ec);
-            if (ekr == 0 && ec) [extraConns addObject:@(ec)];
+        // v3 root-cause correction (VERIFIED DEVICE kernel IOLog from 12:56:56 run + static table decode):
+        //   0x7cbfa30 is TWO adjacent tables:
+        //     Table A @ 0x7cbfa30: 17 rows (sel 0..16) -> dispatcher 0x875791c. sel 8 = ANE_ProgramCreateInstance (wrapper 0x875887c).
+        //     Table B @ 0x7cbfcd8: 9 rows (sel 0..8) -> dispatcher 0x8757af0. sel 8 = ANE_ProgramChainingSetActiveProcedure (wrapper 0x87598f8).
+        //   H11ANEIn types 1 and 4 (and ANEDriver type 1) use Table B -> v1/v2 sel 8 hit ChainingSetActiveProcedure,
+        //   which read our 32B descriptor's in+8 (0x35e18 = 220696) as procID ("procID (220696) exceeds max" in device IOLog).
+        //   Table A is reached by H11ANEIn types != 1,4,5 (newUserClient 0x879174c cmp #1/#5/#4 -> else branch 0x8791858)
+        //   and ANEDriver types != 1 (ANEDriver newUserClient 0x86ee174 cmp #1 -> else branch 0x86ee264).
+        void *hI = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW | RTLD_LOCAL);
+        p222_match_t p_match2 = (p222_match_t)dlsym(hI, "IOServiceMatching");
+        p222_get_svc_t p_get2 = (p222_get_svc_t)dlsym(hI, "IOServiceGetMatchingService");
+        p222_close_t p_rel2 = (p222_close_t)dlsym(hI, "IOObjectRelease");
+
+        P222OpenCand cands[16];
+        int ncand = 0;
+        for (uint32_t ty = 0; ty <= 5; ty++) cands[ncand++] = (P222OpenCand){ svc, "H11ANEIn", ty };
+        uint32_t svcANED = p_get2 ? p_get2(0, p_match2("ANEDriver")) : 0;
+        if (!svcANED && p_get2) svcANED = p_get2(mach_task_self(), p_match2("ANEDriver"));
+        p222_log(@"ANEDriver service lookup = 0x%x", svcANED);
+        if (svcANED) {
+            for (uint32_t ty = 0; ty <= 3; ty++) cands[ncand++] = (P222OpenCand){ svcANED, "ANEDriver", ty };
         }
 
-        NSMutableArray<NSNumber *> *connsToTry = [NSMutableArray arrayWithArray:@[@(connT1), @(connT4)]];
-        [connsToTry addObjectsFromArray:extraConns];
+        // Collect Table A connections (labelled for log clarity)
+        NSMutableArray<NSNumber *> *tableAConns = [NSMutableArray array];
+        NSMutableArray<NSString *> *tableALabels = [NSMutableArray array];
+        NSMutableArray<NSNumber *> *allOpenedConns = [NSMutableArray array];
 
-        int syncedRan = 0;
-        for (NSUInteger ci = 0; ci < connsToTry.count && !p222_abort; ci++) {
-            uint32_t conn = [connsToTry[ci] unsignedIntValue];
-            if (!conn) continue;
-            p222_log(@"-- epoch sync trial on conn 0x%x (sel0 DeviceOpen sin+0=programHandle 0x%llx) --", conn, (unsigned long long)h);
+        for (int i = 0; i < ncand && !p222_abort; i++) {
+            uint32_t c = 0;
+            int okr = p222_open(cands[i].svc, mach_task_self(), cands[i].type, &c);
+            if (okr != 0 || !c) {
+                p222_log(@"  open %s type%u -> kr=0x%08x (conn=0x%x) — cannot open from sandbox", cands[i].svcName, cands[i].type, (unsigned)okr, c);
+                if (c) p222_close(c);
+                continue;
+            }
+            [allOpenedConns addObject:@(c)];
+            int kr11 = 0, kr9 = 0;
+            p222_fingerprint_conn(c, &kr11, &kr9);
+            BOOL isTableA = ((uint32_t)kr11 != 0xe00002c7u);
+            p222_log(@"  open %s type%u -> kr=0 c=0x%x | fingerprint sel11 kr=0x%08x (expect 0x2c2=A vs 0x2c7=B) sel9 kr=0x%08x -> %s",
+                     cands[i].svcName, cands[i].type, c, (unsigned)kr11, (unsigned)kr9, isTableA ? "TABLE_A (ProgramCreateInstance sel8)" : "TABLE_B (direct/Chaining)");
+            if (isTableA && tableAConns.count < 6) {
+                [tableAConns addObject:@(c)];
+                [tableALabels addObject:[NSString stringWithFormat:@"%s_t%u_0x%x", cands[i].svcName, cands[i].type, c]];
+            }
+        }
+
+        int syncedTableA = 0;
+        for (NSUInteger ci = 0; ci < tableAConns.count && !p222_abort; ci++) {
+            uint32_t conn = [tableAConns[ci] unsignedIntValue];
+            NSString *clbl = tableALabels[ci];
+            // Run epoch sync + full matrix on FIRST synced Table A conn; on later conns run short confirm only
+            p222_log(@"-- Table A epoch sync on %@ (sel0 DeviceOpen sin+0=base programHandle 0x%llx) --", clbl, (unsigned long long)h);
             for (int attempt = 0; attempt < 3 && !p222_abort; attempt++) {
                 uint8_t din[0x68]; uint8_t dout[0x68];
                 memset(din, 0, sizeof(din)); memset(dout, 0xAA, sizeof(dout));
                 memcpy(din, &h, 8);
                 size_t osz = sizeof(dout);
                 int krDO = p222_cs(conn, 0, din, sizeof(din), dout, &osz);
-                // immediate C1 probe on same conn
                 p222_reset_params();
                 uint32_t pc = 0x21; memcpy((uint8_t *)p222_params + 0x108, &pc, 4);
                 int krC1 = p222_sel8_timed(conn, 2);
-                p222_log(@"    attempt %d: DeviceOpen kr=0x%08x osz=%lu -> sel8 C1(procN=0x21) kr=0x%08x %s",
-                         attempt, (unsigned)krDO, (unsigned long)osz, (unsigned)krC1,
-                         (uint32_t)krC1 != 0xe00002eeu ? "<PAST EPOCH GATE!>" : "(still epoch gate 0x2ee)");
+                p222_log(@"    [%@] attempt %d DeviceOpen kr=0x%08x osz=%lu -> sel8 C1(procN=0x21) kr=0x%08x %@",
+                         clbl, attempt, (unsigned)krDO, (unsigned long)osz, (unsigned)krC1,
+                         (uint32_t)krC1 != 0xe00002eeu ? @"<PAST EPOCH GATE on Table A>" : @"<epoch gate 0x2ee>");
                 if (p222_abort) break;
                 if ((uint32_t)krC1 != 0xe00002eeu) {
-                    syncedRan++;
-                    // Run full matrix IMMEDIATELY on this epoch-synced connection before any ANE sleep advances epoch
-                    p222_run_labeled(conn, @"synced C1 procN=0x21 confirm", h, 0x21, 0, NULL, NULL, 0);
-                    p222_run_labeled(conn, @"synced C2 wN=5 confirm", h, 1, 5, NULL, NULL, 0);
-                    p222_run_labeled(conn, @"synced wrong-proc wN=0", h, 1, 0, "no_such_proc", NULL, 0);
-                    int lim = (int)MIN((NSUInteger)names.count, (NSUInteger)6);
-                    for (int ni = 0; ni < lim && !p222_abort; ni++) {
-                        NSString *nm = names[ni];
-                        NSString *lbl = [NSString stringWithFormat:@"synced name='%@' wN=0", nm];
-                        p222_run_labeled(conn, lbl, h, 1, 0, nm.UTF8String, NULL, 0);
+                    syncedTableA++;
+                    if (syncedTableA == 1) {
+                        // Full unarmed S0 matrix on FIRST Table A connection (immediately after epoch sync)
+                        p222_run_labeled(conn, [clbl stringByAppendingString:@" C1 procN=0x21 confirm"], h, 0x21, 0, NULL, NULL, 0);
+                        p222_run_labeled(conn, [clbl stringByAppendingString:@" C2 wN=5 confirm"], h, 1, 5, NULL, NULL, 0);
+                        p222_run_labeled(conn, [clbl stringByAppendingString:@" bogus baseHandle=0xdeadbeef wN=0"], 0xdeadbeefULL, 1, 0, "p0", NULL, 0);
+                        p222_run_labeled(conn, [clbl stringByAppendingString:@" handle=0 wN=0 name=p0"], 0, 1, 0, "p0", NULL, 0);
+                        p222_run_labeled(conn, [clbl stringByAppendingString:@" wrong-proc wN=0"], h, 1, 0, "no_such_proc", NULL, 0);
+                        int lim = (int)MIN((NSUInteger)names.count, (NSUInteger)5);
+                        for (int ni = 0; ni < lim && !p222_abort; ni++) {
+                            NSString *nm = names[ni];
+                            p222_run_labeled(conn, [NSString stringWithFormat:@"%@ real name='%@' wN=0", clbl, nm], h, 1, 0, nm.UTF8String, NULL, 0);
+                        }
+                        if (!p222_abort)
+                            p222_run_labeled(conn, [clbl stringByAppendingString:@" wN=1 nonexist .bin bracket"], h, 1, 1, names.firstObject.UTF8String, "/nonexistent_p222.bin", 0);
+                        // baseModelIdentifier path (params+8 string, params+0=0 or base handle)
+                        for (NSNumber *phObj in @[@(0ULL), @(h)]) {
+                            if (p222_abort) break;
+                            uint64_t phVar = phObj.unsignedLongLongValue;
+                            p222_reset_params();
+                            memcpy((uint8_t *)p222_params, &phVar, 8);
+                            strlcpy((char *)((uint8_t *)p222_params + 8), "default", 0x100);
+                            uint32_t pc1 = 1; memcpy((uint8_t *)p222_params + 0x108, &pc1, 4);
+                            strlcpy((char *)((uint8_t *)p222_params + 0x110), "p0", 0x1f0);
+                            uint32_t wn = 0; memcpy((uint8_t *)p222_params + 0x310, &wn, 4);
+                            int krId = p222_sel8_timed(conn, 2);
+                            int non41 = 0; uint64_t oq = 0, p0a = 0;
+                            p222_out_stats(&non41, &oq, &p0a);
+                            p222_log(@"  [%@ identifier='default' handle=0x%llx wN=0] -> kr=0x%08x outNon41=%d params[0]=0x%llx",
+                                     clbl, (unsigned long long)phVar, (unsigned)krId, non41, (unsigned long long)p0a);
+                        }
                     }
-                    if (!p222_abort)
-                        p222_run_labeled(conn, @"synced wN=1 nonexist .bin", h, 1, 1, names.firstObject.UTF8String, "/nonexistent_p222.bin", 0);
-                    break;   // done with this connection; try other conns to confirm cross-conn reproducibility
+                    break;
                 }
             }
         }
-        p222_log(@"[%s] epoch-sync summary: %d connection(s) reached past 0x2ee epoch gate.", cname, syncedRan);
+        p222_log(@"[%s] Table A summary: %lu Table A connection(s) opened, %d synced past 0x2ee epoch gate.",
+                 cname, (unsigned long)tableAConns.count, syncedTableA);
 
-        // Close extra fresh conns cleanly (leave them open if abort/wedge)
         if (!p222_abort) {
-            for (NSNumber *nc in extraConns) {
+            for (NSNumber *nc in allOpenedConns) {
                 uint32_t cc = [nc unsignedIntValue];
                 if (cc) p222_close(cc);
             }
-        } else {
-            extraConns = [NSMutableArray array];   // keep ports open on wedge (intentional small leak until force-quit)
+            if (svcANED && p_rel2) p_rel2(svcANED);
         }
     }
 
@@ -412,31 +487,8 @@ static void p222_load_and_test_base(uint32_t svc, uint32_t connT1, uint32_t conn
     int krO4 = p222_open && svc ? p222_open(svc, mach_task_self(), 4, &t4) : -1;
     p222_log(@"H11ANEIn svc=0x%x opens: type1 kr=0x%08x c=0x%x | type4 kr=0x%08x c=0x%x", (unsigned)svc, (unsigned)krO1, (unsigned)t1, (unsigned)krO4, (unsigned)t4);
 
-    if (t1) {
-        // Stage A: entry-gate and call-convention self-calibration (no model needed)
-        p222_run_labeled(t1, @"calib all-zero params (law33 ref)", 0, 0, 0, NULL, NULL, 1);
-        p222_run_labeled(t1, @"C1 procCount=0x21 entry reject", 0, 0x21, 0, NULL, NULL, 0);
-        p222_run_labeled(t1, @"C2 wN=5 entry reject", 0, 1, 5, NULL, NULL, 0);
-        p222_run_labeled(t1, @"C4 bogus handle 0xdeadbeef handle-lookup path", 0xdeadbeefULL, 1, 0, NULL, NULL, 0);
-        p222_run_labeled(t1, @"C4b handle 0 lookup path", 0, 1, 0, NULL, NULL, 0);
-        if (t4 && !p222_abort) {
-            p222_log(@"-- repeating entry controls on H11ANEIn type 4 to confirm parity --");
-            p222_run_labeled(t4, @"t4 C1 procCount=0x21", 0, 0x21, 0, NULL, NULL, 0);
-            p222_run_labeled(t4, @"t4 bogus handle 0xdeadbeef", 0xdeadbeefULL, 1, 0, NULL, NULL, 0);
-        }
-        // Also identifier-path not-found check (params+8 nonzero byte) on t1
-        if (!p222_abort) {
-            p222_reset_params();
-            uint32_t pc = 1; memcpy((uint8_t *)p222_params + 0x108, &pc, 4);
-            ((uint8_t *)p222_params)[8] = 0x7f;   // nonzero -> identifier lookup path strnlen != 0
-            int krId = p222_sel8_timed(t1, 2);
-            int non41 = 0; uint64_t oq = 0, p0a = 0;
-            p222_out_stats(&non41, &oq, &p0a);
-            p222_log(@"  [C3 identifier-path bogus baseModelIdentifier] kr=0x%08x outNon41=%d (expect kr=0 outNon41=0 on not-found)", (unsigned)krId, non41);
-        }
-    } else {
-        p222_log(@"H11ANEIn type 1 did not open — skipping raw sel8 stages");
-    }
+    // Note: H11ANEIn types 1 and 4 are Table B (9 methods; sel 8 = ChainingSetActiveProcedure, NOT ProgramCreateInstance).
+    // Skip blind sel 8 on them; Table A discovery + real sel 8 ProgramCreateInstance matrix runs after Door B load below.
 
     // Stage B: real Door B symbolic mutable 2-proc base model loaded via aned + sel8 cross-session lookup
     dlopen("/System/Library/PrivateFrameworks/AppleNeuralEngine.framework/AppleNeuralEngine", RTLD_NOW | RTLD_LOCAL);
