@@ -187,6 +187,7 @@ enum LuminaTAP {
         case "p210":        result = P207UCOutputResidue.tapAneInstancePath()
         case "p211":        result = P205AioReclaimAlias.tapVnodeLink()
         case "p212":        result = P212LsWindow.tap()
+        case "p213":        result = P213AneLoadPath.tap()
         case "mindseed":    result = MindSeedCollector.shared.harvestTapLogs()
         case "p126b":       result = P126BDecmpfsEngage.tap()
         case "p187":        result = P187TargetHolder.tap()
