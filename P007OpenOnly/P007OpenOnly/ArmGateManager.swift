@@ -70,6 +70,9 @@ enum ArmGate {
         .init(file: "p202_arm.txt",
               title: "P202 S3 unmodified-HWX load",
               note: "presence gate — loads an UNMODIFIED .hwx (Documents/p202_model.hwx or the p202_apple_model.hwx copy minted in S1) via PreCompiled loadModel options and logs _ANEErrorLoadStage. No plane patching in v1. Kill switch p202_noarm.txt"),
+        .init(file: "p017_arm.txt",
+              title: "P017 fix21 64788 GMD live-hold race",
+              note: "PANIC-POSSIBLE — iPhone13,2/23F77 only, catalog p017v2. Split-cluster A tag1 / B tag2, preallocated page pool, 8-GMD live-hold batch reclaim; C/D cross-zone inpcb/kmsg churn removed. Unarmed = non-racing calib smoke only. Kill switch p017_noarm.txt. ONE tap after force-quit. cd8/d00 = user<->user IOMD swap, NOT KRW. hasKread=NO"),
     ]
 
     // MARK: the P199 mode selector (the v10/v11 mode FILE, one at a time)
