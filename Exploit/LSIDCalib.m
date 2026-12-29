@@ -1,17 +1,18 @@
 // LSIDCalib.m
 // v11 (2026-11-19) PERMANENT PLAN: no knob files, no auto rotation. Default tap =
-//   H control + ID sweep + v10 hot replay + v14 reclaim. v12/v12.2 arm-gated
-//   (cscalib_v12_arm.txt, stall class, fully bounded); v13 arm-gated
-//   (cscalib_v13_arm.txt, CRASH class — it took down the main app once).
-//   EVERY racing-loop kernel call (pwritev/pwrite/pread) runs on a bounded
-//   worker: a wedge parks one thread and the tap moves on. The a11a M0 tag is
-//   RETIRED: fill = same-boot heap anchor (p159 first) else the per-boot hmarker.
+//   H control + ID sweep + v10 hot replay + v14 reclaim. v12/v12.2 and v13
+//   stages are RETIRED (2026-12-28: removed from Armory and never run even if
+//   stale marker files exist in Documents).
+//   Heap-anchor fill + inline P063/P159 anchor harvest are RETIRED: an anchor
+//   was only a pattern fill + classifier exclusion, never a physical anchor,
+//   and painting kernel VAs into m0 polluted AIM/KPTR counts. Fill is now
+//   always a random non-kernel-band hmarker. See P212LsWindow for the
+//   seq_cst + CPU-ground-truth audit of WRONG hits.
 // v10: Hot-Replay Tuner (ID-sweep choreography, unsplit, spray-ON) + hot-offset persistence
 
 #import "LSIDCalib.h"
 #import "LabKnob.h"
 #import "LabBandit.h"
-#import "LabHeapAnchor.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -806,7 +807,10 @@ static CFNumberRef RCNUM(int64_t v) {
     if (!pCreate || !pBase) { rc_log("STOP no IOSurface"); goto done; }
     rc_log("IOSurfacePrefetchPages %s", pPrefetch ? "resolved" : "MISSING");
 
-    uint64_t hmarker = ((uint64_t)arc4random() << 32) | arc4random();
+    /* Non-kernel-band fill: top 16 bits forced to 0x2D4B so hmarker can never
+       match PAGE_TAG_BASE (0xC0DEC0DE...) and can never appear as a 0xffff*
+       kernel pointer in AIM/KPTR classification. */
+    uint64_t hmarker = ((((uint64_t)arc4random() << 32) | arc4random()) & 0x0000FFFFFFFFFFFFULL) | 0x2D4B000000000000ULL;
 
     IOSurfaceRef surfBig = pCreate((__bridge CFDictionaryRef)@{ @"IOSurfaceAllocSize": @(0x8000), @"IOSurfaceMemoryRegion": @"PurpleGfxMem" });
     IOSurfaceRef surfSmall = pCreate((__bridge CFDictionaryRef)@{ @"IOSurfaceAllocSize": @(0x2000), @"IOSurfaceMemoryRegion": @"PurpleGfxMem" });
@@ -840,24 +844,17 @@ static CFNumberRef RCNUM(int64_t v) {
        with the spray tag; anything foreign lands as an honest FOREIGN. */
     uint64_t m0;
     {
-        /* 2026-11-19 PERMANENT PLAN — no knob files. The a11a constant is
-           RETIRED (the bandit's own recommendation: a fixed mark confuses
-           own pages). fill = the same-boot REAL heap anchor when one
-           exists (p159 first), else the per-boot hmarker. The anchor is
-           excluded from every shape classifier below. */
-        int nAnc = LabHeapAnchorHarvestIfThin(8);   /* 2026-11-20: want the FULL 8-set (the receipt law:
-                          "make sure all anchors actually get anchored, not just 2, 0" —
-                          the old want=1/2 stopped the harvest before the set filled) */
-        g_rcAnchorN = LabHeapAnchorsSameBoot(8, g_rcAnchors);
-        g_rcAnchor = g_rcAnchorN ? g_rcAnchors[0] : 0;
-        m0 = g_rcAnchor ? g_rcAnchor : hmarker;
-        g_rcUntagged = (g_rcAnchor == 0);   /* bandit-arm bookkeeping only */
-        g_rcFill = m0;   /* the actual fill for rc_cls/rc_aim (the phantom-FOREIGN fix) */
-        if (g_rcAnchorN > 1)
-            rc_log("[anchor] multi set: %d distinct — m0=%#llx reclaim-vpat=%#llx",
-                   g_rcAnchorN, g_rcAnchor, g_rcAnchors[1]);
-        rc_log("[anchor] same-boot set: %d distinct%s", nAnc,
-               nAnc ? "" : " (harvest produced none this boot)");
+        /* 2026-12-28: anchors retired. Never call LabHeapAnchorHarvestIfThin
+           (it fired P063/P159 inside the calib tap) and never fill m0 with a
+           kernel heap VA (which polluted KPTR/AIM). Keep exclusion set empty. */
+        g_rcAnchors[0] = 0; g_rcAnchors[1] = 0; g_rcAnchors[2] = 0; g_rcAnchors[3] = 0;
+        g_rcAnchors[4] = 0; g_rcAnchors[5] = 0; g_rcAnchors[6] = 0; g_rcAnchors[7] = 0;
+        g_rcAnchorN = 0;
+        g_rcAnchor = 0;
+        m0 = hmarker;
+        g_rcUntagged = 1;
+        g_rcFill = m0;
+        rc_log("[anchor-retired] m0 fill = non-kernel-band random hmarker 0x%llx; no P063/P159 harvest fired", m0);
     }
     memset_pattern8((void *)pcBig, &m0, 0x8000);
     rc_log("pcBig=0x%llx M0_TAG=0x%llx spray=%s fill=0x%llx (page2 qword=0x%llx)",
@@ -1262,29 +1259,10 @@ static CFNumberRef RCNUM(int64_t v) {
            app (purgeable-trap class); the knob/auto picker could hand a
            fresh install the crash stage unprompted. Default tap =
            H control + ID sweep + v10 hot replay + v14 reclaim only.
-           The lab stages stay reachable ONLY behind explicit arm files
-           (presence gates, no content parsing — the lswkrw_arm law):
-             Documents/cscalib_v12_arm.txt  -> v12 whole-surface + v12.2
-                                              (the pre-write stall class,
-                                              now fully bounded)
-             Documents/cscalib_v13_arm.txt  -> v13 purgeable feed
-                                              (CRASH class: solo tap,
-                                              fresh boot, expect the .ips)
+           2026-12-28: v12/v12.2 and v13 retired permanently — markers no
+           longer read and removed from Armory; stale files cannot arm them.
         */
         BOOL g_runWhole = NO, g_runMlock = NO, g_runV13 = NO, g_runV14 = YES;
-        {
-            NSString *docs = [NSSearchPathForDirectoriesInDomains(
-                NSDocumentDirectory, NSUserDomainMask, YES) firstObject];
-            NSFileManager *fm = [NSFileManager defaultManager];
-            if ([fm fileExistsAtPath:[docs stringByAppendingPathComponent:@"cscalib_v12_arm.txt"]]) {
-                g_runWhole = YES; g_runMlock = YES;
-                rc_log("[calib] cscalib_v12_arm.txt present — v12/v12.2 lab stages ARMED (bounded)");
-            }
-            if ([fm fileExistsAtPath:[docs stringByAppendingPathComponent:@"cscalib_v13_arm.txt"]]) {
-                g_runV13 = YES;
-                rc_log("[calib] cscalib_v13_arm.txt present — v13 purgeable stage ARMED (CRASH class; solo tap, fresh boot)");
-            }
-        }
         rc_log("[calib] FIXED plan=%s%s%s%s (no knob files)",
                g_runWhole ? "v12 " : "", g_runMlock ? "v12.2 " : "",
                g_runV13 ? "v13 " : "", g_runV14 ? "v14 " : "");

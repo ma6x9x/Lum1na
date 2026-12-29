@@ -35,12 +35,6 @@ enum ArmGate {
     /// Every presence gate in the tree (readers check existence only).
     /// VALUE gates carry the content their reader parses.
     static let gates: [Gate] = [
-        .init(file: "cscalib_v12_arm.txt",
-              title: "LSIDCalib v12 / v12.2",
-              note: "stall class, fully bounded"),
-        .init(file: "cscalib_v13_arm.txt",
-              title: "LSIDCalib v13 purgeable",
-              note: "CRASH class — solo tap, fresh boot"),
         .init(file: "lswkrw_arm.txt",
               title: "LightSword KRW (lswkrw law)",
               note: "presence gate, no content parsing"),
