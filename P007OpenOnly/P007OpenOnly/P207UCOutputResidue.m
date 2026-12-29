@@ -38,6 +38,8 @@
 #import <pthread.h>
 #import <time.h>
 #import <sys/mman.h>
+#import <objc/runtime.h>
+#import <objc/message.h>
 
 #define P207_BUILD @"p207-uc-output-residue-v2-no-matching-cfrelease"
 
@@ -153,6 +155,91 @@ static uint64_t p208_ns_now(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
+
+
+
+/* ============================================================================
+ * p210 — H16 ANE alternate-path probes on 27.3 24C65 (non-KRW):
+ *  Stage A: IOServiceOpen type census 0..16 on H1xANELoadBalancer + H11ANEIn (open+close only).
+ *  Stage B: userland _ANEClient loadModelNewInstance / doLoadModelNewInstance path (connects to
+ *           p202's proven loadModel transport; checks runtime arg-count & return type before
+ *           msgSend; logs programHandle, NSError domain/code/stage/ustat, and scans any returned
+ *           NSData/property bytes for kernel-band qwords). Cleanly unloads models at end.
+ * Kill switch: Documents/p210_noarm.txt. hasKread=NO.
+ * ========================================================================== */
+static int g_p210_lfd = -1;
+static void p210_log(NSString *s) {
+    if (!s) return;
+    const char *c = s.UTF8String;
+    if (g_p210_lfd >= 0 && c) {
+        write(g_p210_lfd, c, strlen(c)); write(g_p210_lfd, "\n", 1);
+        fsync(g_p210_lfd); fcntl(g_p210_lfd, F_FULLFSYNC);
+    }
+}
+
+static int p210_count_kptrs(const uint8_t *b, size_t n) {
+    int cnt = 0;
+    if (n > 65536) n = 65536;
+    for (size_t o = 0; o + 8 <= n; o += 8) {
+        uint64_t v = 0; memcpy(&v, b + o, 8);
+        if ((v & 0xffff000000000000ULL) == 0xffff000000000000ULL) cnt++;
+    }
+    return cnt;
+}
+
+static uint64_t p210_prog_handle(id model) {
+    SEL s = NSSelectorFromString(@"programHandle");
+    if (model && [model respondsToSelector:s]) {
+        return ((uint64_t (*)(id, SEL))objc_msgSend)(model, s);
+    }
+    return 0;
+}
+
+static void p210_describe_err(NSString *tag, NSError *err) {
+    if (!err) { p210_log([NSString stringWithFormat:@"%@ err=nil", tag]); return; }
+    p210_log([NSString stringWithFormat:@"%@ err domain=%@ code=%ld desc=%@ stage=%@ ustat=%@",
+              tag, err.domain ?: @"?", (long)err.code,
+              [(err.localizedDescription ?: @"?") substringToIndex:MIN((NSUInteger)120, (err.localizedDescription ?: @"").length)],
+              err.userInfo[@"_ANEErrorLoadStage"] ?: @"-", err.userInfo[@"_ANEErrorUnderlyingStatus"] ?: @"-"]);
+    NSError *u = err.userInfo[NSUnderlyingErrorKey];
+    if ([u isKindOfClass:[NSError class]]) {
+        p210_log([NSString stringWithFormat:@"%@ underlying domain=%@ code=%ld stage=%@ ustat=%@",
+                  tag, u.domain ?: @"?", (long)u.code, u.userInfo[@"_ANEErrorLoadStage"] ?: @"-", u.userInfo[@"_ANEErrorUnderlyingStatus"] ?: @"-"]);
+    }
+}
+
+/* Guarded call for 5-colon selector (self, _cmd, id, id, id, uint, NSError**) -> runtime arg count == 7. */
+static void p210_call_newinst(id client, SEL sel, id model, NSDictionary *opts, NSDictionary *mip, unsigned int qos, NSString *tag) {
+    if (![client respondsToSelector:sel]) { p210_log([NSString stringWithFormat:@"%@ not implemented", tag]); return; }
+    Method m = class_getInstanceMethod([client class], sel);
+    unsigned int nargs = m ? method_getNumberOfArguments(m) : 0;
+    char rt[8] = {0};
+    if (m) method_getReturnType(m, rt, sizeof rt);
+    p210_log([NSString stringWithFormat:@"%@ sig nargs=%u (expect 7) retType=%s", tag, nargs, rt[0] ? rt : "?"]);
+    if (nargs != 7) { p210_log([NSString stringWithFormat:@"%@ SKIP arg count mismatch", tag]); return; }
+
+    uint64_t hBefore = p210_prog_handle(model);
+    @try {
+        if (rt[0] == 'B' || rt[0] == 'c') {
+            NSError *err = nil;
+            BOOL ok = ((BOOL (*)(id, SEL, id, id, id, unsigned int, NSError **))objc_msgSend)(client, sel, model, opts ?: @{}, mip ?: @{}, qos, &err);
+            uint64_t hAfter = p210_prog_handle(model);
+            p210_log([NSString stringWithFormat:@"%@ returned BOOL ok=%d handleBefore=0x%llx handleAfter=0x%llx", tag, (int)ok, (unsigned long long)hBefore, (unsigned long long)hAfter]);
+            p210_describe_err(tag, err);
+        } else {
+            id res = ((id (*)(id, SEL, id, id, id, unsigned int))objc_msgSend)(client, sel, model, opts ?: @{}, mip ?: @{}, qos);
+            NSString *rd = res ? [res description] : @"nil"; NSString *shortRd = [rd substringToIndex:MIN((NSUInteger)160, rd.length)];
+            NSString *desc = res ? [NSString stringWithFormat:@"%@ (%s)", shortRd, object_getClassName(res)] : @"nil";
+            p210_log([NSString stringWithFormat:@"%@ returned non-BOOL object: %@", tag, desc]);
+            if ([res isKindOfClass:[NSData class]]) {
+                p210_log([NSString stringWithFormat:@"%@ NSData len=%lu kernelPtrs=%d", tag, (unsigned long)[(NSData *)res length], p210_count_kptrs([(NSData *)res bytes], [(NSData *)res length])]);
+            }
+        }
+    } @catch (NSException *ex) {
+        p210_log([NSString stringWithFormat:@"%@ EXCEPTION %@: %@", tag, ex.name ?: @"?", [(ex.reason ?: @"?") substringToIndex:MIN((NSUInteger)160, (ex.reason ?: @"").length)]]);
+    }
+}
+
 
 @implementation P207UCOutputResidue
 
@@ -757,6 +844,117 @@ static void *p209_spin_thread(void *arg) {
     p209_log([NSString stringWithFormat:@"=== p209 done leaksOnTypes=%d hasKread=NO. Log Documents/p209_ane_leak_log.txt ===", leaksFound]);
     if (lfd >= 0) { close(lfd); g_p209_lfd = -1; }
     return [NSString stringWithContentsOfFile:lp encoding:NSUTF8StringEncoding error:nil] ?: @"p209 ran";
+}
+
++ (NSString *)tapAneInstancePath {
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject ?: @"/tmp";
+    NSString *lp = [docs stringByAppendingPathComponent:@"p210_ane_inst_log.txt"];
+    int lfd = open(lp.fileSystemRepresentation, O_CREAT | O_TRUNC | O_WRONLY, 0644);
+    g_p210_lfd = lfd;
+    { int dfd = open(docs.fileSystemRepresentation, O_RDONLY); if (dfd >= 0) { fsync(dfd); close(dfd); } }
+
+    NSFileManager *fm = [NSFileManager defaultManager];
+    BOOL killSw = [fm fileExistsAtPath:[docs stringByAppendingPathComponent:@"p210_noarm.txt"]];
+    p210_log([NSString stringWithFormat:@"=== p210 session %@ BUILD p210-ane-newinst-and-open-census-v1 ===", LabLocalMilitaryNow() ?: @"?"]);
+    p210_log([NSString stringWithFormat:@"machine %@ os %@ killSw=%d hasKread=NO (non-destructive _ANEClient NewInstance + IOServiceOpen type census)", [LabDeviceProfile machine] ?: @"?", [LabDeviceProfile osversion] ?: @"?", (int)killSw]);
+    if (killSw) { if (lfd >= 0) close(lfd); g_p210_lfd = -1; return @"p210 kill switch"; }
+
+    void *hk = dlopen("/System/Library/Frameworks/IOKit.framework/IOKit", RTLD_NOW);
+    fn_IOServiceOpen cOpen = (fn_IOServiceOpen)dlsym(hk, "IOServiceOpen");
+    fn_IOServiceClose cClose = (fn_IOServiceClose)dlsym(hk, "IOServiceClose");
+    fn_IOObjectRelease oRel = (fn_IOObjectRelease)dlsym(hk, "IOObjectRelease");
+    fn_IOServiceMatching mMatch = (fn_IOServiceMatching)dlsym(hk, "IOServiceMatching");
+    fn_IOServiceGetMatchingService getSvc = (fn_IOServiceGetMatchingService)dlsym(hk, "IOServiceGetMatchingService");
+    if (hk && cOpen && cClose && mMatch && getSvc) {
+        const char *svcs[2] = { "H1xANELoadBalancer", "H11ANEIn" };
+        for (int s = 0; s < 2; s++) {
+            uint32_t svc = getSvc(0, mMatch(svcs[s]));
+            if (!svc) { p210_log([NSString stringWithFormat:@"[census] %s not found", svcs[s]]); continue; }
+            for (uint32_t t = 0; t <= 16; t++) {
+                uint32_t conn = 0;
+                int kr = cOpen(svc, mach_task_self(), t, &conn);
+                p210_log([NSString stringWithFormat:@"[census] %s IOServiceOpen type=%u kr=0x%x", svcs[s], (unsigned)t, (unsigned)kr]);
+                if (kr == 0 && conn) cClose(conn);
+            }
+            if (oRel) oRel(svc);
+        }
+    }
+
+    /* Stage B: _ANEClient userland NewInstance path */
+    void *h = dlopen("/System/Library/PrivateFrameworks/AppleNeuralEngine.framework/AppleNeuralEngine", RTLD_NOW);
+    Class ClientCls = NSClassFromString(@"_ANEClient");
+    Class ModelCls = NSClassFromString(@"_ANEModel");
+    p210_log([NSString stringWithFormat:@"[B0] dlopen AppleNeuralEngine=%p ClientCls=%p ModelCls=%p", h, ClientCls, ModelCls]);
+    if (!ClientCls || !ModelCls) { if (lfd >= 0) close(lfd); g_p210_lfd = -1; return @"p210: ANE classes missing"; }
+
+    /* List NewInstance / Instance methods on _ANEClient and _ANEModel for exact inventory. */
+    for (Class cls in @[ (Class)ClientCls, (Class)ModelCls ]) {
+        unsigned int mc = 0;
+        Method *ms = class_copyMethodList(cls, &mc);
+        NSMutableArray<NSString *> *hits = [NSMutableArray array];
+        for (unsigned int i = 0; i < mc; i++) {
+            NSString *nm = NSStringFromSelector(method_getName(ms[i]));
+            if ([nm containsString:@"NewInstance"] || [nm containsString:@"Instance"]) [hits addObject:nm];
+        }
+        if (ms) free(ms);
+        p210_log([NSString stringWithFormat:@"[B0] %s Instance methods (%lu): %@", class_getName(cls), (unsigned long)hits.count, [hits componentsJoinedByString:@", "]]);
+    }
+
+    NSString *murl = [[NSBundle mainBundle] pathForResource:@"simple_1in1out" ofType:@"mlmodelc"];
+    p210_log([NSString stringWithFormat:@"[B1] model bundle path=%@", murl ?: @"nil"]);
+    id client = nil;
+    if ([ClientCls respondsToSelector:NSSelectorFromString(@"sharedConnection")]) {
+        client = ((id (*)(id, SEL))objc_msgSend)(ClientCls, NSSelectorFromString(@"sharedConnection"));
+    }
+    p210_log([NSString stringWithFormat:@"[B1] sharedConnection=%@", client ? NSStringFromClass([client class]) : @"nil"]);
+
+    SEL mkSel = NSSelectorFromString(@"modelAtURLWithSourceURL:sourceURL:key:cacheURLIdentifier:");
+    id loadedModel = nil;
+    NSDictionary *baseOpts = @{};
+    unsigned int q = 2;
+
+    if (client && murl && [ModelCls respondsToSelector:mkSel]) {
+        NSString *uk = [NSString stringWithFormat:@"p210-%u-%u", (unsigned)getpid(), (unsigned)time(NULL)];
+        loadedModel = ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(ModelCls, mkSel, murl, murl, uk, uk);
+        if (loadedModel) {
+            NSError *lErr = nil;
+            SEL ls = NSSelectorFromString(@"loadModel:options:qos:error:");
+            BOOL ok = NO;
+            if ([client respondsToSelector:ls]) {
+                @try { ok = ((BOOL (*)(id, SEL, id, id, unsigned int, NSError **))objc_msgSend)(client, ls, loadedModel, baseOpts, q, &lErr); }
+                @catch (NSException *ex) { p210_log([NSString stringWithFormat:@"[B1] loadModel EXCEPTION %@", ex.reason ?: @"?"]); }
+            }
+            uint64_t h = p210_prog_handle(loadedModel);
+            p210_log([NSString stringWithFormat:@"[B1] loadModel ok=%d programHandle=0x%llx", (int)ok, (unsigned long long)h]);
+            p210_describe_err(@"[B1-load]", lErr);
+
+            /* NewInstance calls on same loaded model object (arg count checked inside helper). */
+            const char *niSels[2] = { "loadModelNewInstance:options:modelInstParams:qos:error:", "doLoadModelNewInstance:options:modelInstParams:qos:error:" };
+            for (int i = 0; i < 2; i++) {
+                SEL ns = NSSelectorFromString([NSString stringWithUTF8String:niSels[i]]);
+                p210_call_newinst(client, ns, loadedModel, baseOpts, @{}, q, [NSString stringWithFormat:@"[B2 emptyMip %s]", niSels[i]]);
+                NSDictionary *mip2 = h ? @{@"programHandle": @(h)} : @{@"handle": @1};
+                p210_call_newinst(client, ns, loadedModel, baseOpts, mip2, q, [NSString stringWithFormat:@"[B3 handleMip %s]", niSels[i]]);
+            }
+
+            /* Clean unload */
+            for (NSString *usName in @[@"unloadModel:options:qos:error:", @"doUnloadModel:options:qos:error:"]) {
+                SEL us = NSSelectorFromString(usName);
+                if ([client respondsToSelector:us]) {
+                    NSError *uErr = nil;
+                    @try {
+                        BOOL uok = ((BOOL (*)(id, SEL, id, id, unsigned int, NSError **))objc_msgSend)(client, us, loadedModel, baseOpts, q, &uErr);
+                        p210_log([NSString stringWithFormat:@"[cleanup] %@ -> ok=%d", usName, (int)uok]);
+                        break;
+                    } @catch (NSException *ex) { p210_log([NSString stringWithFormat:@"[cleanup] %@ ex %@", usName, ex.reason ?: @"?"]); }
+                }
+            }
+        }
+    }
+
+    p210_log(@"=== p210 done. hasKread=NO. Log Documents/p210_ane_inst_log.txt ===");
+    if (lfd >= 0) { close(lfd); g_p210_lfd = -1; }
+    return [NSString stringWithContentsOfFile:lp encoding:NSUTF8StringEncoding error:nil] ?: @"p210 ran";
 }
 
 @end

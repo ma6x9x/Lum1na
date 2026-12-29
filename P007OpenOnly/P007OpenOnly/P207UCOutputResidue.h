@@ -3,4 +3,5 @@
 + (NSString *)tap;
 + (NSString *)tapIoQueue45;
 + (NSString *)tapAneInstLeak;
++ (NSString *)tapAneInstancePath;
 @end
