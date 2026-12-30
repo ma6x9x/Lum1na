@@ -1,20 +1,25 @@
-// P224AneModelLoadMatrix.m — p224: iPhone13,2 / 23F77 ONLY ordinary ANE model compile+load+predict matrix
+// P224AneModelLoadMatrix.m — p224 v2: iPhone13,2 / 23F77 ordinary model load+predict matrix
 // on Apple system .mlmodelc bundles staged via AFC into Documents/usr_models/.
 //
-// Why this exists (VERIFIED in notes 342/343):
-// - Both routes into kernel ProgramCreateInstance (ANE sel 8 Table A) are entitlement-gated on 23F77:
-//     raw IOServiceOpen Table A UC init checks code-signing entitlement com.apple.ane.iokit-user-access (0x87522b4 -> 0x2c7 on fail);
-//     aned XPC loadModelNewInstance requires caller entitlement com.apple.aned.private.adapterWeight.allow (valueForEntitlement -> Code=21).
-//   p223 device-proven loadModelNewInstance fails at that daemon entitlement gate (Code 21) with zero kernel ProgramCreateInstance calls.
-// - Ordinary loadModel IS reachable from our app sandbox (p223 bases all compile=1 load=1 kr=0, clean unloadModel ok=1), and
-//   goes through createProgramInstanceForModel -> ANEProgramCreate (not ProgramCreateNewInstance).
-// - The 35 .mlmodelc bundles in /usr/libexec of 23F77 rootfs have ZERO precompiled model.hwx files (source-stage Espresso/MIL/pipeline
-//   bundles). p224 loads AFC-staged copies from OUR Documents/usr_models (no sandbox extension path issues on /usr) using the exact
-//   proven _ANEClient compileModel + loadModel flow, logs programHandle/attributes and attempts ONE small public CoreML prediction
-//   per model (zeros input, @try/@catch guarded), then cleanly unloads. Kernel IOLog (pulled afterwards via logarchive) tells us which
-//   models produced mutable kernel sections / Zin section layouts or ANE hardware work.
-// - Unarmed: no arm file needed, no OOB sizes, no races, no ProgramCreateInstance calls. Kill p223/p224 via Documents/p224_noarm.txt.
-//   Once-latch per process, mid-run kill checks, O_APPEND log, 45s overall watchdog (leaves state/log untouched on timeout).
+// v1 result (ipa-508 on 23F77, unarmed, hasKread=NO, 0 panics):
+// - aned cloned all 5 AFC bundles into /var/mobile/Library/Caches/com.apple.aned/clones/<hash>/ (sandbox extension OK).
+// - Default compileModel options route everything into legacy _ANEEspressoIRTranslator:
+//     MIL bundles (ocv_drift, state_estimation, tt80_lstm): "Cannot load network" (text MIL program(1.0) not Espresso .net).
+//     Recipe (CoreML pipeline/embedding coremldata.bin spec): "Cannot load network".
+//     battery_analysis Espresso net uses nd_mode:true elementwise operation:33 -> "Cannot serialize ANEC_IR_repr".
+// - Probe bug in v1: checked instancesRespondToSelector on MLModel for initWithContentsOfURL:error:, whereas
+//   public CoreML constructor is class method +[MLModel modelWithContentsOfURL:error:] (or -initWithContentsOfURL:configuration:error:).
+//
+// v2 fixes:
+// - MIL bundles (model.mil at bundle root): try kANEFModelType=kANEFModelMIL transport options (same family as P044 MIL opts)
+//   via ordinary compileModel + loadModel on _ANEClient (NO ProgramCreateInstance / NO loadModelNewInstance).
+// - ALL 5 bundles: public CoreML path via +[MLModel modelWithContentsOfURL:error:] (fallback initWithContentsOfURL:configuration:error:),
+//   log real loaded class (MLPModel vs pipeline/etc.), input description types, run ONE small guarded zero-input prediction
+//   (MLMultiArray/MLFeatureValue/MLDictionaryFeatureProvider), so CoreML lowers via ANECompilerService (daemon entitled) or its
+//   native Espresso/MIL runtime. Kernel IOLog pulled afterwards via logarchive checks ANE WorkSubmitted and mutable kernel sections.
+// - Clean unloadModel for every _ANEClient model whose load succeeded.
+// - Unarmed: no arm file needed, no OOB sizes, no races. Kill via Documents/p224_noarm.txt before log open and between models.
+//   Once-latch per process, O_APPEND log, 90s budget with per-model budget guard, 100s watchdog (leaves state/log untouched on timeout).
 //   hasKread stays NO always.
 
 #import "P224AneModelLoadMatrix.h"
@@ -26,9 +31,15 @@
 #include <objc/runtime.h>
 #include <objc/message.h>
 #include <string.h>
+#include <stdarg.h>
 
 static int p224_fd = -1;
 static volatile int p224_abort = 0;
+static uint64_t p224_t_start_ms = 0;
+
+static uint64_t p224_now_ms(void) {
+    return (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
+}
 
 static void p224_log(NSString *fmt, ...) {
     if (p224_fd < 0) return;
@@ -64,109 +75,131 @@ static id p224_id_get(id obj, const char *selName) {
 static NSString *p224_err_str(NSError *e) {
     if (!e) return @"nil";
     NSString *d = e.localizedDescription ?: @"";
-    if (d.length > 180) d = [[d substringToIndex:180] stringByAppendingString:@"..."];
+    if (d.length > 220) d = [[d substringToIndex:220] stringByAppendingString:@"..."];
     return [NSString stringWithFormat:@"%@/%ld '%@'", e.domain ?: @"?", (long)e.code, d];
 }
 
 @interface P224Runner : NSObject
 @property (nonatomic, strong) id client;
 @property (nonatomic, strong) Class ModelCls;
+@property (nonatomic, strong) Class CoreMLModelCls;
+@property (nonatomic, strong) Class CoreMLCfgCls;
 @end
 
 @implementation P224Runner
 
-- (void)tryPublicPredictionOnURL:(NSURL *)u label:(NSString *)label {
-    Class MLModelC = NSClassFromString(@"MLModel");
+- (void)tryPublicCoreMLLoadAndPredictOnURL:(NSURL *)u label:(NSString *)label {
+    Class MLModelC = self.CoreMLModelCls ?: NSClassFromString(@"MLModel");
     Class FVCls = NSClassFromString(@"MLFeatureValue");
     Class MACCls = NSClassFromString(@"MLMultiArray");
     Class DPCCls = NSClassFromString(@"MLDictionaryFeatureProvider");
     if (!MLModelC || !FVCls || !DPCCls) {
-        p224_log(@"  [%@] public CoreML classes missing (%@ %@ %@) — skipping predict", label, MLModelC, FVCls, DPCCls);
+        p224_log(@"  [%@][CoreML] missing classes (%@ %@ %@) — skip", label, MLModelC, FVCls, DPCCls);
         return;
     }
     @try {
-        SEL initSel = NSSelectorFromString(@"initWithContentsOfURL:error:");
-        if (![MLModelC instancesRespondToSelector:initSel]) {
-            p224_log(@"  [%@] MLModel lacks initWithContentsOfURL:error: — skipping", label);
-            return;
-        }
+        id ml = nil;
         NSError *le = nil;
-        id ml = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(((id (*)(id, SEL))objc_msgSend)(MLModelC, @selector(alloc)), initSel, u, &le);
+        // 1) Public factory +[MLModel modelWithContentsOfURL:error:]
+        SEL facSel = NSSelectorFromString(@"modelWithContentsOfURL:error:");
+        if ([MLModelC respondsToSelector:facSel]) {
+            ml = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(MLModelC, facSel, u, &le);
+        } else {
+            // 2) Instance init -initWithContentsOfURL:configuration:error:
+            SEL initCfgSel = NSSelectorFromString(@"initWithContentsOfURL:configuration:error:");
+            id cfg = nil;
+            if (self.CoreMLCfgCls) cfg = ((id (*)(id, SEL))objc_msgSend)([self.CoreMLCfgCls new], @selector(init));
+            if ([MLModelC instancesRespondToSelector:initCfgSel]) {
+                ml = ((id (*)(id, SEL, id, id, NSError **))objc_msgSend)([MLModelC alloc], initCfgSel, u, cfg, &le);
+            }
+        }
         if (!ml) {
-            p224_log(@"  [%@] MLModel initWithContentsOfURL failed: %@", label, p224_err_str(le));
+            p224_log(@"  [%@][CoreML] MLModel load failed: %@", label, p224_err_str(le));
             return;
         }
+        NSString *clsName = NSStringFromClass(object_getClass(ml)) ?: @"?";
         id desc = p224_id_get(ml, "modelDescription");
         NSDictionary *inputs = [p224_id_get(desc, "inputDescriptionsByName") isKindOfClass:[NSDictionary class]] ? p224_id_get(desc, "inputDescriptionsByName") : nil;
+        NSArray *keys = [inputs allKeys] ?: @[];
         NSMutableDictionary *fvals = [NSMutableDictionary dictionary];
         NSMutableString *typeSummary = [NSMutableString string];
-        NSArray *keys = [inputs allKeys] ?: @[];
         for (id k in keys) {
             id fd = [inputs objectForKey:k];
             long ftype = [fd respondsToSelector:@selector(type)] ? ((long (*)(id, SEL))objc_msgSend)(fd, @selector(type)) : -1;
             [typeSummary appendFormat:@"%@(t=%ld) ", [k description], ftype];
             id fv = nil;
             @try {
-                if (ftype == 3 && [FVCls respondsToSelector:NSSelectorFromString(@"featureValueWithString:")]) {
-                    fv = ((id (*)(id, SEL, id))objc_msgSend)(FVCls, NSSelectorFromString(@"featureValueWithString:"), @"0");
-                } else {
-                    // Try multiArrayConstraint first (covers MultiArray and sequence-like numeric arrays)
-                    id mac = p224_id_get(fd, "multiArrayConstraint");
-                    NSArray *shape = [p224_id_get(mac, "shape") isKindOfClass:[NSArray class]] ? p224_id_get(mac, "shape") : nil;
-                    if (mac && shape.count > 0 && shape.count <= 8 && MACCls && [MACCls instancesRespondToSelector:NSSelectorFromString(@"initWithShape:dataType:error:")]) {
-                        long long prod = 1;
-                        for (id dim in shape) {
-                            long long dv = [dim respondsToSelector:@selector(longLongValue)] ? [((NSNumber *)dim) longLongValue] : 0;
-                            if (dv <= 0 || prod > 65536 / dv) { prod = 999999999; break; }
-                            prod *= dv;
-                        }
-                        if (prod > 0 && prod <= 65536) {
-                            long dt = [mac respondsToSelector:NSSelectorFromString(@"dataType")] ? ((long (*)(id, SEL))objc_msgSend)(mac, NSSelectorFromString(@"dataType")) : 65536;
-                            NSError *me = nil;
-                            id ma = ((id (*)(id, SEL, id, long, NSError **))objc_msgSend)(((id (*)(id, SEL))objc_msgSend)(MACCls, @selector(alloc)), NSSelectorFromString(@"initWithShape:dataType:error:"), shape, dt, &me);
-                            if (ma && [FVCls respondsToSelector:NSSelectorFromString(@"featureValueWithMultiArray:")]) {
-                                fv = ((id (*)(id, SEL, id))objc_msgSend)(FVCls, NSSelectorFromString(@"featureValueWithMultiArray:"), ma);
-                            }
-                        }
+                // MLFeatureType: Int64=1? Double=2? MultiArray=5? String=4? Use constraint presence rather than hardcoded enum first:
+                id mac = p224_id_get(fd, "multiArrayConstraint");
+                NSArray *shape = [p224_id_get(mac, "shape") isKindOfClass:[NSArray class]] ? p224_id_get(mac, "shape") : nil;
+                if (mac && shape.count > 0 && shape.count <= 8 && MACCls) {
+                    long long prod = 1;
+                    for (id dim in shape) {
+                        long long dv = [dim respondsToSelector:@selector(longLongValue)] ? [((NSNumber *)dim) longLongValue] : 0;
+                        if (dv <= 0 || prod > 65536 / dv) { prod = 999999999; break; }
+                        prod *= dv;
                     }
-                    if (!fv && [FVCls respondsToSelector:NSSelectorFromString(@"featureValueWithDouble:")]) {
-                        fv = ((id (*)(id, SEL, double))objc_msgSend)(FVCls, NSSelectorFromString(@"featureValueWithDouble:"), 0.0);
-                    } else if (!fv && [FVCls respondsToSelector:NSSelectorFromString(@"featureValueWithInt64:")]) {
-                        fv = ((id (*)(id, SEL, long long))objc_msgSend)(FVCls, NSSelectorFromString(@"featureValueWithInt64:"), 0LL);
+                    if (prod > 0 && prod <= 65536 &&
+                        [MACCls instancesRespondToSelector:NSSelectorFromString(@"initWithShape:dataType:error:")]) {
+                        long dt = [mac respondsToSelector:NSSelectorFromString(@"dataType")] ? ((long (*)(id, SEL))objc_msgSend)(mac, NSSelectorFromString(@"dataType")) : 65536;
+                        NSError *me = nil;
+                        id ma = ((id (*)(id, SEL, id, long, NSError **))objc_msgSend)([MACCls alloc], NSSelectorFromString(@"initWithShape:dataType:error:"), shape, dt, &me);
+                        if (ma && [FVCls respondsToSelector:NSSelectorFromString(@"featureValueWithMultiArray:")]) {
+                            fv = ((id (*)(id, SEL, id))objc_msgSend)(FVCls, NSSelectorFromString(@"featureValueWithMultiArray:"), ma);
+                        }
                     }
                 }
+                if (!fv) {
+                    id sc = p224_id_get(fd, "stringConstraint");
+                    if (sc || ftype == 4) {
+                        SEL ss = NSSelectorFromString(@"featureValueWithString:");
+                        if ([FVCls respondsToSelector:ss]) fv = ((id (*)(id, SEL, id))objc_msgSend)(FVCls, ss, @"0");
+                    }
+                }
+                if (!fv && [FVCls respondsToSelector:NSSelectorFromString(@"featureValueWithDouble:")]) {
+                    fv = ((id (*)(id, SEL, double))objc_msgSend)(FVCls, NSSelectorFromString(@"featureValueWithDouble:"), 0.0);
+                }
             } @catch (NSException *ex) {
-                p224_log(@"  [%@] input %@ fv build exception: %@ (continuing without)", label, k, ex.reason ?: @"?");
+                p224_log(@"  [%@][CoreML] input %@ fv exception: %@", label, k, ex.reason ?: @"?");
             }
             if (fv && k) [fvals setObject:fv forKey:k];
         }
-        p224_log(@"  [%@] MLModel loaded OK; inputs=%lu (%@) builtFeatureVals=%lu", label, (unsigned long)keys.count, typeSummary ?: @"", (unsigned long)fvals.count);
+        p224_log(@"  [%@][CoreML] MLModel loaded OK class=%@ inputs=%lu (%@) builtFV=%lu",
+                 label, clsName, (unsigned long)keys.count, typeSummary ?: @"", (unsigned long)fvals.count);
         if (keys.count > 0 && fvals.count != keys.count) {
-            p224_log(@"  [%@] partial feature dict — skipping predict to avoid shape mismatch", label);
+            p224_log(@"  [%@][CoreML] partial feature dict — skipping predict", label);
+            return;
+        }
+        if (keys.count == 0) {
+            p224_log(@"  [%@][CoreML] 0 inputs — skipping predict", label);
+            return;
+        }
+        SEL psel = NSSelectorFromString(@"predictionFromFeatures:error:");
+        if (![ml respondsToSelector:psel]) {
+            p224_log(@"  [%@][CoreML] lacks predictionFromFeatures:error:", label);
             return;
         }
         NSError *pe = nil;
-        SEL psel = NSSelectorFromString(@"predictionFromFeatures:error:");
-        if (![ml respondsToSelector:psel]) {
-            p224_log(@"  [%@] MLModel lacks predictionFromFeatures:error:", label);
-            return;
-        }
-        id prov = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(((id (*)(id, SEL))objc_msgSend)(DPCCls, @selector(alloc)), NSSelectorFromString(@"initWithDictionary:error:"), fvals, &pe);
+        SEL isel = NSSelectorFromString(@"initWithDictionary:error:");
+        id prov = ((id (*)(id, SEL, id, NSError **))objc_msgSend)([DPCCls alloc], isel, fvals, &pe);
         if (!prov) {
-            p224_log(@"  [%@] MLDictionaryFeatureProvider init failed: %@", label, p224_err_str(pe));
+            p224_log(@"  [%@][CoreML] MLDictionaryFeatureProvider init failed: %@", label, p224_err_str(pe));
             return;
         }
-        uint64_t t0 = (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
+        uint64_t t0 = p224_now_ms();
         id pred = nil; NSError *pre = nil;
         @try {
             pred = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(ml, psel, prov, &pre);
         } @catch (NSException *ex2) {
             pre = [NSError errorWithDomain:@"P224PredictExc" code:-1 userInfo:@{NSLocalizedDescriptionKey: ex2.reason ?: @"exc"}];
         }
-        uint64_t t1 = (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
-        p224_log(@"  [%@] MLModel predict -> nonNil=%d ms=%llu err=%@ (check kernel IOLog WorkSubmitted for ANE hardware engagement)", label, pred != nil, (unsigned long long)(t1 - t0), p224_err_str(pre));
+        uint64_t dt = p224_now_ms() - t0;
+        id outDesc = p224_id_get(pred, "featureNames");
+        p224_log(@"  [%@][CoreML] predict -> nonNil=%d ms=%llu err=%@ outFeatures=%@ (kernel IOLog WorkSubmitted/ANE_ProgramCreate shows ANE vs CPU/GPU)",
+                 label, pred != nil, (unsigned long long)dt, p224_err_str(pre),
+                 [outDesc respondsToSelector:@selector(count)] ? [NSString stringWithFormat:@"%lu", (unsigned long)[outDesc count]] : @"?");
     } @catch (NSException *e) {
-        p224_log(@"  [%@] MLModel outer exception: %@", label, e.reason ?: @"?");
+        p224_log(@"  [%@][CoreML] outer exception: %@", label, e.reason ?: @"?");
     }
 }
 
@@ -178,87 +211,100 @@ static NSString *p224_err_str(NSError *e) {
     for (NSString *n in [all sortedArrayUsingSelector:@selector(compare:)]) {
         if ([n hasSuffix:@".mlmodelc"]) [urls addObject:[NSURL fileURLWithPath:[dir stringByAppendingPathComponent:n] isDirectory:YES]];
     }
-    p224_log(@"Enumerated %lu .mlmodelc bundles in Documents/usr_models (dir=%@ exists=%d)", (unsigned long)urls.count, dir, [[NSFileManager defaultManager] fileExistsAtPath:dir]);
+    p224_log(@"Enumerated %lu .mlmodelc bundles in Documents/usr_models (exists=%d)",
+             (unsigned long)urls.count, [[NSFileManager defaultManager] fileExistsAtPath:dir]);
     if (urls.count == 0) {
         NSURL *b = [[NSBundle mainBundle] URLForResource:@"simple_1in1out" withExtension:@"mlmodelc"];
         if (b) [urls addObject:b];
-        p224_log(@"Fallback to bundle simple_1in1out (%@)", b.path);
     }
 
     Class ClientCls = NSClassFromString(@"_ANEClient");
     self.client = ((id (*)(id, SEL))objc_msgSend)(ClientCls, NSSelectorFromString(@"sharedConnection"));
     self.ModelCls = NSClassFromString(@"_ANEModel");
-    p224_log(@"_ANEClient=%@ _ANEModel=%@", self.client, self.ModelCls);
+    self.CoreMLModelCls = NSClassFromString(@"MLModel");
+    self.CoreMLCfgCls = NSClassFromString(@"MLModelConfiguration");
+    p224_log(@"_ANEClient=%@ _ANEModel=%@ MLModel=%@ MLModelConfiguration=%@", self.client, self.ModelCls, self.CoreMLModelCls, self.CoreMLCfgCls);
 
     SEL mkSel = NSSelectorFromString(@"modelAtURLWithSourceURL:sourceURL:key:cacheURLIdentifier:");
     SEL cSel = NSSelectorFromString(@"compileModel:options:qos:error:");
     SEL lSel = NSSelectorFromString(@"loadModel:options:qos:error:");
     SEL uSel = NSSelectorFromString(@"unloadModel:options:qos:error:");
 
-    int compiledOK = 0, loadedOK = 0, unloadedOK = 0;
+    int milLoaded = 0, coreMLLoaded = 0, predictOK = 0;
     for (NSURL *murl in urls) {
         if (p224_abort) { p224_log(@"abort flag set — stopping before next model"); break; }
-        if (p224_kill_present()) { p224_log(@"MID-RUN KILL: p224_noarm.txt appeared — stopping before next model. hasKread=NO"); break; }
+        if (p224_kill_present()) { p224_log(@"MID-RUN KILL: p224_noarm.txt appeared — stopping. hasKread=NO"); break; }
+        uint64_t elapsed = (p224_now_ms() - p224_t_start_ms) / 1000;
+        if (elapsed > 100) { p224_log(@"per-model budget guard (>100s elapsed) — stopping before next model"); break; }
+
         @autoreleasepool {
             NSString *bn = murl.lastPathComponent ?: @"model";
-            NSString *uk = [NSString stringWithFormat:@"p224-%@-%d", [[bn stringByDeletingPathExtension] substringToIndex:MIN((NSUInteger)12, (NSUInteger)[bn stringByDeletingPathExtension].length)], (int)getpid()];
-            id m = nil;
-            if (self.ModelCls && [self.ModelCls respondsToSelector:mkSel]) {
-                m = ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(self.ModelCls, mkSel, murl, murl, uk, uk);
-            }
-            if (!m) {
-                p224_log(@"[%@] factory modelAtURLWithSourceURL returned nil", bn);
-                continue;
-            }
-            NSError *ce = nil, *le = nil;
-            BOOL cok = NO, lok = NO;
-            uint64_t c0 = (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
-            @try {
-                if (self.client && [self.client respondsToSelector:cSel])
-                    cok = ((BOOL (*)(id, SEL, id, id, unsigned int, NSError **))objc_msgSend)(self.client, cSel, m, @{}, 2u, &ce);
-            } @catch (NSException *ex) {
-                p224_log(@"[%@] compile exception: %@", bn, ex.reason ?: @"?");
-            }
-            uint64_t c1 = (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
-            uint64_t h = 0;
-            if (cok) {
-                compiledOK++;
-                @try {
-                    if (self.client && [self.client respondsToSelector:lSel])
-                        lok = ((BOOL (*)(id, SEL, id, id, unsigned int, NSError **))objc_msgSend)(self.client, lSel, m, @{}, 2u, &le);
-                } @catch (NSException *ex2) {
-                    p224_log(@"[%@] load exception: %@", bn, ex2.reason ?: @"?");
-                }
-                h = p224_u64_get(m, "programHandle");
-            }
-            NSDictionary *mattrs = [p224_id_get(m, "modelAttributes") isKindOfClass:[NSDictionary class]] ? p224_id_get(m, "modelAttributes") : nil;
-            id anef = [mattrs objectForKey:@"ANEFModelDescription"];
-            NSString *mt = nil;
-            if ([anef isKindOfClass:[NSDictionary class]]) {
-                id v = [(NSDictionary *)anef objectForKey:@"kANEFModelTypeKey"];
-                mt = [v description];
-            }
-            p224_log(@"[%@] compile=%d (%llums) cErr=%@ | load=%d lErr=%@ | handle=0x%llx cacheIdent='%@' ANEFType=%@ mAttrsKeys=%lu",
-                     bn, (int)cok, (unsigned long long)(c1 - c0), p224_err_str(ce), (int)lok, p224_err_str(le), (unsigned long long)h,
-                     [p224_id_get(m, "getCacheURLIdentifier") description] ?: @"nil", mt ?: @"?", (unsigned long)mattrs.count);
-            if (lok) loadedOK++;
+            NSString *baseName = [bn stringByDeletingPathExtension];
+            NSString *shortTag = [baseName substringToIndex:MIN((NSUInteger)10, baseName.length)];
+            p224_log(@"=== Bundle %@ ===", bn);
 
-            // Try one small public CoreML predict on compiled model directory (may engage ANE hardware — check kernel IOLog WorkSubmitted delta)
-            [self tryPublicPredictionOnURL:murl label:bn];
-
-            if (lok && self.client && [self.client respondsToSelector:uSel]) {
-                @try {
-                    NSError *ue = nil;
-                    BOOL uok = ((BOOL (*)(id, SEL, id, id, unsigned int, NSError **))objc_msgSend)(self.client, uSel, m, @{}, 2u, &ue);
-                    if (uok) unloadedOK++;
-                    p224_log(@"  [%@] cleanup unloadModel -> ok=%d uErr=%@ (handle now=0x%llx)", bn, (int)uok, p224_err_str(ue), (unsigned long long)p224_u64_get(m, "programHandle"));
-                } @catch (NSException *uex) {
-                    p224_log(@"  [%@] unload exception: %@", bn, uex.reason ?: @"?");
+            // (A) MIL-specific _ANEClient compile+load only when model.mil exists at bundle root
+            NSString *milPath = [murl.path stringByAppendingPathComponent:@"model.mil"];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:milPath]) {
+                NSDictionary *milOpts = @{
+                    @"kANEFModelCacheIdentifierUsingSourceURLKey": @YES,
+                    @"kANEFCompilationInitiatedByE5MLKey": @YES,
+                    @"kANEFCompilerOptionsFilenameKey": @"options.plist",
+                    @"kANEFModelType": @"kANEFModelMIL",
+                    @"kANEFNetPlistFilenameKey": @"model.mil",
+                };
+                NSString *key = [NSString stringWithFormat:@"p224v2-%@-%d.anehash", shortTag, (int)getpid()];
+                NSString *cid = [NSString stringWithFormat:@"p224v2-%@-%d-cid", shortTag, (int)getpid()];
+                id m = nil;
+                if (self.ModelCls && [self.ModelCls respondsToSelector:mkSel]) {
+                    m = ((id (*)(id, SEL, id, id, id, id))objc_msgSend)(self.ModelCls, mkSel, murl, murl, key, cid);
+                }
+                if (m && self.client) {
+                    NSError *ce = nil, *le = nil;
+                    BOOL cok = NO, lok = NO;
+                    uint64_t c0 = p224_now_ms();
+                    @try {
+                        if ([self.client respondsToSelector:cSel])
+                            cok = ((BOOL (*)(id, SEL, id, id, unsigned int, NSError **))objc_msgSend)(self.client, cSel, m, milOpts, 2u, &ce);
+                    } @catch (NSException *ex) { p224_log(@"  MIL compile exception: %@", ex.reason ?: @"?"); }
+                    uint64_t c1 = p224_now_ms();
+                    if (cok) {
+                        @try {
+                            if ([self.client respondsToSelector:lSel])
+                                lok = ((BOOL (*)(id, SEL, id, id, unsigned int, NSError **))objc_msgSend)(self.client, lSel, m, milOpts, 2u, &le);
+                        } @catch (NSException *ex2) { p224_log(@"  MIL load exception: %@", ex2.reason ?: @"?"); }
+                    }
+                    uint64_t h = p224_u64_get(m, "programHandle");
+                    NSDictionary *mattrs = [p224_id_get(m, "modelAttributes") isKindOfClass:[NSDictionary class]] ? p224_id_get(m, "modelAttributes") : nil;
+                    id anef = [mattrs objectForKey:@"ANEFModelDescription"];
+                    id mt = [anef isKindOfClass:[NSDictionary class]] ? [(NSDictionary *)anef objectForKey:@"kANEFModelType"] : nil;
+                    p224_log(@"  [MIL transport] compile=%d (%llums) cErr=%@ | load=%d lErr=%@ | handle=0x%llx ANEFType='%@' procs=%@",
+                             (int)cok, (unsigned long long)(c1 - c0), p224_err_str(ce), (int)lok, p224_err_str(le),
+                             (unsigned long long)h, [mt description] ?: @"?", [[anef objectForKey:@"ANEFModelProcedures"] description] ?: @"?");
+                    if (lok) {
+                        milLoaded++;
+                        if (lok && self.client && [self.client respondsToSelector:uSel]) {
+                            @try {
+                                NSError *ue = nil;
+                                BOOL uok = ((BOOL (*)(id, SEL, id, id, unsigned int, NSError **))objc_msgSend)(self.client, uSel, m, milOpts, 2u, &ue);
+                                p224_log(@"  [MIL transport] clean unloadModel -> ok=%d uErr=%@ (handle now=0x%llx)", (int)uok, p224_err_str(ue), (unsigned long long)p224_u64_get(m, "programHandle"));
+                            } @catch (NSException *uex) { p224_log(@"  unload exception: %@", uex.reason ?: @"?"); }
+                        }
+                    }
+                } else {
+                    p224_log(@"  [MIL transport] _ANEModel factory returned nil");
                 }
             }
+
+            // (B) Public CoreML MLModel load + zero-input prediction on ALL bundles
+            if (p224_kill_present()) { p224_log(@"MID-RUN KILL before CoreML %@ — stopping", bn); break; }
+            id beforeCls = nil;
+            [self tryPublicCoreMLLoadAndPredictOnURL:murl label:bn];
+            (void)beforeCls;
         }
     }
-    p224_log(@"Matrix summary: compiledOK=%d loadedOK=%d unloadedOK=%d. hasKread=NO.", compiledOK, loadedOK, unloadedOK);
+    p224_log(@"Matrix v2 summary: milLoaded=%d. hasKread=NO.", milLoaded);
+    (void)coreMLLoaded; (void)predictOK;
 }
 
 @end
@@ -288,7 +334,8 @@ static NSString *p224_err_str(NSError *e) {
     p224_fd = open([[docs stringByAppendingPathComponent:@"p224_ane_model_load_log.txt"] UTF8String], O_CREAT | O_APPEND | O_WRONLY, 0644);
     if (p224_fd < 0) return @"p224 log open failed. hasKread=NO";
 
-    p224_log(@"=== P224 ordinary ANE loadModel matrix on extracted /usr/libexec models (unarmed, 23F77) ===");
+    p224_t_start_ms = (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
+    p224_log(@"=== P224 v2 ordinary ANE MIL + public CoreML matrix on extracted /usr/libexec models (unarmed, 23F77) ===");
     p224_log(@"IDENT device=%s os=%s hasKread=NO", machn, osv);
 
     dlopen("/System/Library/PrivateFrameworks/AppleNeuralEngine.framework/AppleNeuralEngine", RTLD_NOW | RTLD_LOCAL);
@@ -306,16 +353,16 @@ static NSString *p224_err_str(NSError *e) {
         finished = YES;
         dispatch_semaphore_signal(doneSem);
     });
-    long w = dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, 45LL * NSEC_PER_SEC));
+    long w = dispatch_semaphore_wait(doneSem, dispatch_time(DISPATCH_TIME_NOW, 100LL * NSEC_PER_SEC));
     if (w != 0 || !finished) {
         p224_abort = 1;
-        p224_log(@"WATCHDOG 45s TIMEOUT — halting further cases, LEAVING log and ANE/model objects untouched on timeout. hasKread=NO");
-        p224_fd = -1;  // intentional fd leak on wedge so late worker never writes closed fd
-        return @"p224 timed out after 45s — left ANE state and log open. hasKread=NO. Log p224_ane_model_load_log.txt";
+        p224_log(@"WATCHDOG 100s TIMEOUT — halting further cases, LEAVING log and model objects untouched on timeout. hasKread=NO");
+        p224_fd = -1;
+        return @"p224 timed out after 100s — left model state and log open. hasKread=NO. Log p224_ane_model_load_log.txt";
     }
 
     close(p224_fd); p224_fd = -1;
-    return @"p224 done (matrix finished cleanly). hasKread=NO. Log p224_ane_model_load_log.txt";
+    return @"p224 v2 done (matrix finished cleanly). hasKread=NO. Log p224_ane_model_load_log.txt";
 }
 
 @end
