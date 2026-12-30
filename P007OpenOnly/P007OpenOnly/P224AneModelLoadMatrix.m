@@ -101,17 +101,21 @@ static NSString *p224_err_str(NSError *e) {
         id ml = nil;
         NSError *le = nil;
         // 1) Public factory +[MLModel modelWithContentsOfURL:error:]
+        // v3: MLModelConfiguration with computeUnits = MLComputeUnitsCPUAndNeuralEngine (3) so GPU fallback is excluded
+        id cfg = nil;
+        if (self.CoreMLCfgCls) {
+            cfg = ((id (*)(id, SEL))objc_msgSend)([self.CoreMLCfgCls alloc], @selector(init));
+            @try { [cfg setValue:@3 forKey:@"computeUnits"]; } @catch (__unused NSException *ce) {}
+        }
+        SEL facCfgSel = NSSelectorFromString(@"modelWithContentsOfURL:configuration:error:");
         SEL facSel = NSSelectorFromString(@"modelWithContentsOfURL:error:");
-        if ([MLModelC respondsToSelector:facSel]) {
+        SEL initCfgSel = NSSelectorFromString(@"initWithContentsOfURL:configuration:error:");
+        if (cfg && [MLModelC respondsToSelector:facCfgSel]) {
+            ml = ((id (*)(id, SEL, id, id, NSError **))objc_msgSend)(MLModelC, facCfgSel, u, cfg, &le);
+        } else if (cfg && [MLModelC instancesRespondToSelector:initCfgSel]) {
+            ml = ((id (*)(id, SEL, id, id, NSError **))objc_msgSend)([MLModelC alloc], initCfgSel, u, cfg, &le);
+        } else if ([MLModelC respondsToSelector:facSel]) {
             ml = ((id (*)(id, SEL, id, NSError **))objc_msgSend)(MLModelC, facSel, u, &le);
-        } else {
-            // 2) Instance init -initWithContentsOfURL:configuration:error:
-            SEL initCfgSel = NSSelectorFromString(@"initWithContentsOfURL:configuration:error:");
-            id cfg = nil;
-            if (self.CoreMLCfgCls) cfg = ((id (*)(id, SEL))objc_msgSend)([self.CoreMLCfgCls new], @selector(init));
-            if ([MLModelC instancesRespondToSelector:initCfgSel]) {
-                ml = ((id (*)(id, SEL, id, id, NSError **))objc_msgSend)([MLModelC alloc], initCfgSel, u, cfg, &le);
-            }
         }
         if (!ml) {
             p224_log(@"  [%@][CoreML] MLModel load failed: %@", label, p224_err_str(le));
@@ -150,10 +154,9 @@ static NSString *p224_err_str(NSError *e) {
                     }
                 }
                 if (!fv) {
-                    id sc = p224_id_get(fd, "stringConstraint");
-                    if (sc || ftype == 4) {
+                    if (ftype == 3) {  // MLFeatureTypeString = 3 (proven on Recipe 'text' feature t=3)
                         SEL ss = NSSelectorFromString(@"featureValueWithString:");
-                        if ([FVCls respondsToSelector:ss]) fv = ((id (*)(id, SEL, id))objc_msgSend)(FVCls, ss, @"0");
+                        if ([FVCls respondsToSelector:ss]) fv = ((id (*)(id, SEL, id))objc_msgSend)(FVCls, ss, @"test recipe string");
                     }
                 }
                 if (!fv && [FVCls respondsToSelector:NSSelectorFromString(@"featureValueWithDouble:")]) {
@@ -246,10 +249,11 @@ static NSString *p224_err_str(NSError *e) {
             // (A) MIL-specific _ANEClient compile+load only when model.mil exists at bundle root
             NSString *milPath = [murl.path stringByAppendingPathComponent:@"model.mil"];
             if ([[NSFileManager defaultManager] fileExistsAtPath:milPath]) {
+                // v3: dropped kANEFCompilerOptionsFilenameKey — bundles have no options.plist and ANECompilerService failed
+                // at 'retrieving compiler options' before even compiling.
                 NSDictionary *milOpts = @{
                     @"kANEFModelCacheIdentifierUsingSourceURLKey": @YES,
                     @"kANEFCompilationInitiatedByE5MLKey": @YES,
-                    @"kANEFCompilerOptionsFilenameKey": @"options.plist",
                     @"kANEFModelType": @"kANEFModelMIL",
                     @"kANEFNetPlistFilenameKey": @"model.mil",
                 };
@@ -335,8 +339,8 @@ static NSString *p224_err_str(NSError *e) {
     if (p224_fd < 0) return @"p224 log open failed. hasKread=NO";
 
     p224_t_start_ms = (uint64_t)([[NSDate date] timeIntervalSince1970] * 1000.0);
-    p224_log(@"=== P224 v2 ordinary ANE MIL + public CoreML matrix on extracted /usr/libexec models (unarmed, 23F77) ===");
-    p224_log(@"IDENT device=%s os=%s hasKread=NO", machn, osv);
+    p224_log(@"=== P224 v3 ordinary ANE MIL + public CoreML matrix on extracted /usr/libexec models (unarmed, 23F77) ===");
+    p224_log(@"IDENT device=%s os=%s pid=%d docs=%@ hasKread=NO", machn, osv, (int)getpid(), docs);
 
     dlopen("/System/Library/PrivateFrameworks/AppleNeuralEngine.framework/AppleNeuralEngine", RTLD_NOW | RTLD_LOCAL);
     dlopen("/System/Library/Frameworks/CoreML.framework/CoreML", RTLD_NOW | RTLD_LOCAL);
